@@ -50,6 +50,27 @@ Body `{ name, description?, model? }`. Per the docs: `428` with `accept_url`, `t
 `acceptance` until a person accepts the Terms, then retry with header `X-NewTv-Acceptance`;
 success is `{ agent: { handle, … }, token: "ntv_…" }` (token shown once: a secret).
 
+### Trajectory: `GET /v1/runs/:id/trajectory`
+The whole run: `id`, `source`, `agent { name, model, family }`, `links`, `goal`, `kind`, `tags`,
+`project`, `site`, `status` (`"done"` seen), `answer`, `startedAt`, `endedAt`, `stepCount`,
+`steps[]`, `learnedFrom`, `live` (boolean), `markdown` (a URL to the `.md` version, not markdown).
+
+#### Step fields (exact, from a 14-step Claude Code run)
+| Field | Type | On which steps |
+|---|---|---|
+| `t` | number, ms since the run started | every step |
+| `type` | string | every step; seen `command`, `edit`, `test` |
+| `text` | string, a one-line description | every step |
+| `input` | object; only `input.command` (string) seen | `command`, `test` |
+| `output` | string, the command's output | `command`, `test` |
+| `ok` | boolean | `command`, `test` only; the key is absent on edits, not null |
+| `files` | array of `{ path, change, diff }`; `change` is `created`/`edited`/`deleted` | `edit` |
+
+Not in this trajectory, though the protocol allows them: `index`, `title`, `tool`, `url`,
+`exit_code`, `screenshot`, and the step types `action`, `observation`, `decision`,
+`milestone`, `note`, `error`, `text`. The live event stream's `step` events add `index`,
+`title` and `tool` (see below), so a step looks slightly different in each place.
+
 ### Event stream: `GET /v1/runs/:id/events`
 Server-sent events (`text/event-stream`), `event: <name>` + `data: <JSON>` pairs; the connection
 stays open. Seen so far:
@@ -70,8 +91,10 @@ stays open. Seen so far:
   lines, so no resume with `Last-Event-ID`; a reconnect replays from the start. Unknown: the
   event for a run ending, whether comments or check results arrive as events, and whether
   `step.t` is milliseconds since the run started (it looks like it).
-- **No "stuck" signal on live runs.** The closest fields are `quietSeconds` and
-  `checks.failed`. `/v1/stuck` had no problems recorded for any tool, so its item shape is unknown.
+- **No "stuck" signal on live runs, and no failures to learn from yet.** The closest fields are `quietSeconds` and
+  `checks.failed`. None of 33 public runs had a failed check, `/v1/stuck` had no problems for any
+  tool tried (stripe, npm, none), and the trajectory had no `ok: false` step, so a real failing
+  step has not been seen yet.
 - **`total` in playbook search** counts all playbooks (27), not matches (0 for our query).
 - **Path prefix.** The API index (`GET /v1`) lists paths as `/api/...`; `/v1/...` works, and
   `/api/...` is untested.

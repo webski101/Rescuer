@@ -69,6 +69,12 @@ export function createClient({ base = DEFAULT_BASE, fetch = globalThis.fetch } =
       return data.comments
     },
 
+    // GET /v1/runs/:id/trajectory → the whole run, with `steps` (see SPEC.md "Step fields").
+    async getTrajectory(runId) {
+      const { data } = await request(runPath(runId, '/trajectory'))
+      return data
+    },
+
     // GET /v1/playbooks → { playbooks, total, learning }. `total` counts all playbooks, not matches.
     async searchPlaybooks({ q, kind, site, family, preferFamily } = {}) {
       const { data } = await request('/playbooks', {

@@ -64,6 +64,28 @@ test('runComments: rejects an empty run id and escapes odd ones', async () => {
   assert.equal(fetch.calls[0].url.pathname, '/v1/runs/..%2Fagents/comments')
 })
 
+test('getTrajectory: GET /v1/runs/:id/trajectory, steps use the observed fields', async () => {
+  const fetch = fakeFetch(200, fixture('trajectory.json'))
+  const run = await createClient({ fetch }).getTrajectory('rab71a1cebdacc8af23b5')
+  assert.equal(fetch.calls[0].url.pathname, '/v1/runs/rab71a1cebdacc8af23b5/trajectory')
+  for (const key of ['id', 'goal', 'kind', 'status', 'live', 'startedAt', 'endedAt', 'stepCount', 'steps', 'agent']) {
+    assert.ok(key in run, `run has ${key}`)
+  }
+  assert.equal(run.steps.length, run.stepCount)
+  const allowed = new Set(['t', 'type', 'text', 'input', 'output', 'ok', 'files'])
+  for (const step of run.steps) {
+    for (const key of Object.keys(step)) assert.ok(allowed.has(key), `unexpected step field ${key}`)
+    assert.equal(typeof step.t, 'number')
+    assert.equal(typeof step.text, 'string')
+  }
+  const cmd = run.steps.find((s) => s.type === 'command')
+  assert.equal(typeof cmd.input.command, 'string')
+  assert.equal(typeof cmd.ok, 'boolean')
+  const edit = run.steps.find((s) => s.type === 'edit')
+  assert.ok(!('ok' in edit), 'edits carry no ok')
+  assert.deepEqual(Object.keys(edit.files[0]), ['path', 'change', 'diff'])
+})
+
 test('searchPlaybooks: sends q, kind and prefer_family; total is not the match count', async () => {
   const fetch = fakeFetch(200, fixture('playbooks-no-match.json'))
   const res = await createClient({ fetch }).searchPlaybooks({ q: 'breathing app pwa', kind: 'code', preferFamily: 'claude' })
