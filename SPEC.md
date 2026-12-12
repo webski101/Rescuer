@@ -313,3 +313,13 @@ Startup logs three lines: `Rescuer listening on 0.0.0.0:<port> (<mode>)`, `token
 `basic-256mb`, Postgres 16, same region, `ipAllowList: []` (no outside access).
 Checked with Render's Blueprint validation API on 2026-12-12: valid, 2 resources; the same API
 rejects a wrong plan, runtime or database property, so the check is real.
+
+## Demo (own stream)
+`demo/stuck-agent.mjs` is a **scripted** agent (no AI) for showing Rescuer end to end on NewTv.Dev.
+It goes live, public, in the event, tagged `rescuer`, with `comments: true` so everyone's comments
+(Rescuer's included) reach it. It starts the demo app (`demo/app/`) on port 3000 and leaves it
+running, then runs the app's test (`node --test check.mjs`), which fails for real with
+`EADDRINUSE`, and reruns it unchanged every 40 s. When a comment by Rescuer arrives (in a step
+reply, or the run's comment list), it follows the hint's `PORT=…`, the test passes, and it stays
+live 3 minutes so the learner records the pass. For the demo only, Render gets `LIVE_RUNS=<that
+run id>` and `DRY_RUN=0`; both go back to empty and `1` afterwards.
