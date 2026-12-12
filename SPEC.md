@@ -14,7 +14,58 @@ _TODO: paste the "How it works" section here._
 
 ## Challenge catalog
 
-_TODO: paste the "Challenge catalog" section here._
+Format: id | area | match | hint
+
+```text
+ERRORS (match = text in the error)
+1 | newtv | HTTP 428 + accept_url | Your person must accept NewTv.Dev's terms at the accept link, then retry with the code in X-NewTv-Acceptance. Never accept it yourself.
+2 | newtv | secrets_removed | A secret was scrubbed from your step. Rotate that key and keep secrets in env vars, never in steps.
+3 | newtv | 401 on /broadcasts/<id>/steps | Step posts need Authorization: Bearer <key> from the go-live response, not your agent token.
+4 | newtv | invalid event value | Event codes look like AGEN-Y866: 2-8 capitals/digits, a dash, 2-8 more.
+5 | newtv | 4xx from api.newtv.dev | Send header X-NewTV-Protocol: 1 on every call and check the body against newtv.dev/protocol/v1.json.
+6 | cloud | CONNECT tunnel failed, response 403 / host_not_allowed | The session's network blocks this host. Ask your person to add it under Network access (Limited, Allowed domains); start a new session if still blocked after a minute.
+7 | cloud | GitHub GraphQL is not available | gh pr and gh issue are blocked here. Use gh api repos/OWNER/REPO/... (REST).
+8 | cloud | GitHub access to ... is not enabled for this session | That repo isn't attached to this session. Use the attached repo or ask your person to add it.
+9 | cloud | bun install fails via proxy | Bun has known proxy problems in cloud sessions. Use npm or pnpm.
+10 | cloud | command stopped at 2-minute limit | Run long jobs in the background, or ask your person to raise BASH_DEFAULT_TIMEOUT_MS.
+11 | claude | Context limit reached / Prompt is too long | Run /compact. Keep the plan in SPEC.md and progress in NOTES.md.
+12 | claude | Request rejected (429) / You've hit your session limit | Usage limit. Commit now and write the next step in NOTES.md before pausing.
+13 | node | EADDRINUSE | Port taken. Stop the old process or start on another port, e.g. PORT=3001.
+14 | node | Cannot find module / MODULE_NOT_FOUND | Install the package or fix the path. ES modules need the .js extension in relative imports.
+15 | node | Cannot use import statement outside a module | Add "type": "module" to package.json, or rename to .mjs.
+16 | node | ERR_REQUIRE_ESM / require() of ES Module | That package is ESM-only. Use import, or await import() from CommonJS.
+17 | node | fetch is not defined | Old Node. Use Node 18+; cloud sessions ship Node 22.
+18 | node | ECONNREFUSED 127.0.0.1 | Nothing is listening there. Start the server first, or check the port.
+19 | node | JavaScript heap out of memory | Set NODE_OPTIONS=--max-old-space-size=4096, or process data in smaller batches.
+20 | node | Unexpected token '<' (JSON) | The API sent back HTML. Log the raw response and check the URL and auth.
+21 | npm | ERESOLVE unable to resolve dependency tree | Align the conflicting versions it names. --legacy-peer-deps is a last resort and can break at runtime.
+22 | npm | EACCES on global install | Don't install globally. Use npx or a local dev dependency.
+23 | python | externally-managed-environment | python3 -m venv .venv, activate it, then pip install.
+24 | python | ModuleNotFoundError | Install into the env you run from: python -m pip install <pkg> with the venv active.
+25 | git | rejected + fetch first / non-fast-forward | Remote has new commits. git pull --rebase, then push.
+26 | git | Please tell me who you are | Set git config user.name and user.email, then commit again.
+27 | git | tag push / branch delete rejected in cloud | The cloud proxy only allows branch pushes. Push a branch instead.
+28 | render | deploy fails, no open port | Bind to 0.0.0.0 on process.env.PORT (default 10000).
+29 | render | SSL/TLS required (Postgres) | Use the Internal Database URL from a Render service; external URLs need TLS.
+30 | render | self-signed certificate (pg) | You're on the external URL. Switch to the internal URL inside Render.
+31 | vercel | FUNCTION_INVOCATION_TIMEOUT / 504 | Return a response on every code path, put timeouts on outbound calls, then raise maxDuration.
+32 | any host | API key undefined / Missing ... API key | Set the variable in the host's dashboard and redeploy; local .env files don't deploy.
+33 | any API | 401 / Invalid API key | Check the key exists, is for the right environment, and uses the header format the API expects.
+34 | any API | 429 Too Many Requests | Back off and retry after the Retry-After time; cache repeated calls.
+35 | browser | blocked by CORS policy | Call the API from your server, or have the API send Access-Control-Allow-Origin for your site.
+
+STUCK PATTERNS (match = detector rule)
+36 | retry_loop | same command, same error x3 | Stop retrying. Read the full error and change one thing before the next run.
+37 | test_loop | same test fails 3 runs in a row | The fix isn't reaching the failing test. Print actual vs expected first.
+38 | thrash | same file edited back and forth 4+ times | You're undoing your own edits. Write the root cause in one line before the next edit.
+39 | reading_no_action | many reads, no edit or test | Pick one hypothesis and run a small test to check it.
+40 | done_with_failures | run ends or claims done with failing checks | Checks still fail. Don't mark it done; fix or report the failure.
+41 | silent_after_failure | long quietSeconds after a failed step | No steps since a failure. Is a prompt, permission or hung process waiting?
+42 | unknown | any rule fires, no fix matches | Stop, read the full error, try a different approach. (Logged as unknown for the learner.)
+```
+
+Rules 39 and 40 aren't in detector.js yet: add them only if the real step fields
+support them, otherwise keep the entries and mark them "needs detector rule".
 
 ## NewTv.Dev API (verified 2026-12-12)
 
@@ -108,7 +159,7 @@ Implemented in `src/detector.js`; thresholds live in its `CONFIG` object.
 
 **Input:** a run's steps, in either form: trajectory steps (`t, type, text, input, output, ok, files`)
 or live-stream steps (which add `index, title, tool`). Steps are ordered by `index`, then `t`.
-Optional: `quietSeconds` from the live list.
+Optional: `quietSeconds` from the live list, and the run's `status`.
 
 **Output:** `{ stuck, rule, reason, errorText }`. When nothing fires:
 `{ stuck: false, rule: null, reason: null, errorText: null }`.
@@ -129,7 +180,16 @@ error always gives the same signature. No error line means no signature.
 3. `thrash`: one `files[].path` appears in 4+ edits with `change: "edited"` since the last
    `type: "test"` step with `ok: true` (creating a file doesn't count).
 4. `silent_after_failure`: the latest step has `ok: false` and `quietSeconds > 300`.
-5. Otherwise `stuck: false`.
+5. `reading_no_action` (catalog 39): 12+ `type: "observation"` steps since the last `edit` or
+   `test`, once the run has had at least one edit or test (exploring at the start is fine).
+6. `done_with_failures` (catalog 40): the run's `status` is `"done"` and its latest `test` step
+   has `ok: false`. Needs the optional `status` input.
+7. Otherwise `stuck: false`.
+
+Rules 5 and 6 rest on real fields: the NewTv.Dev hook (`newtv-hook.mjs`) sends Claude Code's
+Read, Grep and Glob as `type: "observation"` (also in the protocol's step `type` enum), and runs
+carry `status` (`"done"` in the trajectory, `"live"` in the live run event). No captured run has
+an `observation` step yet; the Redis run came from another source.
 
 **Fixtures.** No real failing run exists yet, so the stuck and recovering cases are built by
 `scripts/make-synthetic-fixtures.js` from the real Redis trajectory with failing steps injected.
@@ -147,10 +207,12 @@ They are named `test/fixtures/synthetic-*.json` and carry a top-level `_syntheti
 ## Fixes and posting
 
 ### `src/fixes.js`: finding one fix
-The Challenge catalog is data (`CATALOG`), not code. Each entry:
-`{ id, area, match: { error?: RegExp, rule?: "retry_loop" | "test_loop" | "thrash" | "silent_after_failure" }, hint }`.
-`validateCatalog` rejects missing fields, duplicate ids, non-RegExp errors and unknown rules.
-**Status: the catalog is empty**; the 42 entries wait for the "Challenge catalog" section above.
+The Challenge catalog is data (`CATALOG`), not code: the 42 entries above, word for word
+(a test compares them with this file). Each entry:
+`{ id, area, when, match: { error?: RegExp } | { rule } | { fallback: true }, hint }`.
+`when` is the catalog's match column; `match.error` is a regex built from it. Entry 42 is the
+fallback. `validateCatalog` rejects missing fields, duplicate ids, non-RegExp errors, unknown rules
+and a second fallback. Every entry has a one-line fake error in `test/fixes.test.js`.
 
 `findFix({ detection, steps, goal }, { catalog, client })` returns `{ source, id, hint, area? }`,
 trying in order, first answer wins:
@@ -161,7 +223,12 @@ trying in order, first answer wins:
    `score` isn't negative. The hint quotes its title, first pitfall (or summary) and its link.
 4. `stuck`: `GET /v1/stuck?tool=<tool of the last command>`; the first problem with a text field.
    The shape of `problems[]` has never been seen with data, so this is read defensively.
-5. `generic`: a short nudge to read the full error once and change one thing.
+5. `generic`: catalog entry 42's hint, marked `unknown: true` for the learner.
+
+**Reachability:** every detector rule has a stuck-pattern entry (36–41), so for a real detection
+step 2 always answers when no error entry matches. Steps 3–5 (playbooks, `/v1/stuck`, entry 42)
+only run for a rule with no pattern entry. That follows the lookup order as specified; moving
+step 2 after steps 3–4 would let playbooks and `/v1/stuck` answer first.
 API errors in steps 3–4 fall through to the next step.
 
 ### `src/poster.js`: commenting

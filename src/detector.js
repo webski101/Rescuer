@@ -6,6 +6,7 @@ export const CONFIG = Object.freeze({
   testLoop: Object.freeze({ steps: 3 }), // last N test steps fail with the same command
   thrash: Object.freeze({ edits: 4 }), // one file edited N+ times with no passing test between
   silentAfterFailure: Object.freeze({ quietSeconds: 300 }), // latest step failed, quiet longer than this
+  readingNoAction: Object.freeze({ reads: 12 }), // N+ reads since the last edit or test (after the first one)
 })
 
 export const ERROR_LINE = /error|Error|ERR_|E[A-Z]{3,}|failed|FAIL/
@@ -106,8 +107,33 @@ function silentAfterFailure(steps, { quietSeconds: limit }, quietSeconds) {
   return stuck('silent_after_failure', `Quiet for ${quietSeconds} s after a failed step`, errorLine(latest.output))
 }
 
+// Reads (Read/Grep/Glob arrive as type "observation") pile up after the work started, with no edit or test.
+function readingNoAction(steps, { reads: n }) {
+  let started = false
+  let count = 0
+  for (const s of steps) {
+    if (s.type === 'edit' || s.type === 'test') {
+      started = true
+      count = 0
+    } else if (s.type === 'observation') {
+      count += 1
+    }
+  }
+  if (!started || count < n) return null
+  return stuck('reading_no_action', `${count} reads since the last edit or test`, null)
+}
+
+// The run says it's done while its latest test run failed.
+function doneWithFailures(steps, status) {
+  if (status !== 'done') return null
+  const lastTest = steps.filter((s) => s.type === 'test').at(-1)
+  if (lastTest?.ok !== false) return null
+  return stuck('done_with_failures', 'The run ended as done but its last test run failed', errorLine(lastTest.output))
+}
+
 // Returns { stuck, rule, reason, errorText }. Rules are checked in order; the first that fires wins.
-export function detectStuck(steps, { quietSeconds, config } = {}) {
+// Optional: quietSeconds (live list) and status (the run's status: trajectory or live run event).
+export function detectStuck(steps, { quietSeconds, status, config } = {}) {
   if (!Array.isArray(steps) || steps.length === 0) return { ...NOT_STUCK }
   const c = { ...CONFIG, ...config }
   const s = ordered(steps.filter((x) => x && typeof x === 'object'))
@@ -115,5 +141,7 @@ export function detectStuck(steps, { quietSeconds, config } = {}) {
     ?? testLoop(s, c.testLoop)
     ?? thrash(s, c.thrash)
     ?? silentAfterFailure(s, c.silentAfterFailure, quietSeconds)
+    ?? readingNoAction(s, c.readingNoAction)
+    ?? doneWithFailures(s, status)
     ?? { ...NOT_STUCK }
 }

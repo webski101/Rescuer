@@ -58,7 +58,7 @@ const edit = (t, text, path, change, diff) => ({ t, type: 'edit', text, files: [
 const base = building[building.length - 1].t // 146272
 const at = (s) => base + s * 1000
 
-function save(name, description, steps) {
+function save(name, description, steps, overrides = {}) {
   const run = {
     _synthetic: `SYNTHETIC, not a real run. ${description} Built by scripts/make-synthetic-fixtures.js from the real trajectory ${real.id}.`,
     ...real,
@@ -69,6 +69,7 @@ function save(name, description, steps) {
     answer: null,
     stepCount: steps.length,
     steps,
+    ...overrides,
   }
   writeFileSync(new URL(`synthetic-${name}.json`, dir), JSON.stringify(run, null, 2) + '\n')
   console.log(`synthetic-${name}.json: ${steps.length} steps`)
@@ -124,3 +125,22 @@ save('recovering', 'Three failed starts, then the port is made configurable and 
   { ...realSteps[12], t: at(110) },
   { ...realSteps[13], t: at(125) },
 ])
+
+// 6. reading_no_action: after building and a failing test, 12 reads and nothing else.
+const reads = ['src/server.js', 'src/resp.js', 'test/server.test.js', 'src/glob.js', 'index.js', 'package.json',
+  'src/server.js', 'test/helpers.js', 'src/resp.js', 'src/server.js', 'test/server.test.js', 'src/server.js']
+save('reading', 'After a failing test, the agent reads 12 files and never edits or tests.', [
+  ...building,
+  test(at(10), 'Run the test suite', npmTest, false,
+    failingTests('SET NX and XX', "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n\n  null !== 'OK'", 88, 1497.2)),
+  ...reads.map((path, i) => ({ t: at(20 + i * 6), type: 'observation', text: `Read ${path}` })),
+])
+
+// 7. done_with_failures: the run ends as done while its last test run failed.
+save('done-failing', 'The run ends with status done although the last test run failed.', [
+  ...building,
+  { ...passingTest, t: at(5) },
+  edit(at(30), 'Tidy up SET', 'src/server.js', 'edited', diff('if (nx && store.has(key)) return NIL')),
+  test(at(45), 'Run the test suite', npmTest, false,
+    failingTests('SET NX and XX', "AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n\n  null !== 'OK'", 88, 1497.2)),
+], { status: 'done', live: false, endedAt: '2026-12-12T19:30:00.000Z', answer: 'Done: the Redis server is built.' })

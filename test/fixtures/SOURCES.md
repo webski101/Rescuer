@@ -32,3 +32,5 @@ with failing steps injected. Each has a top-level `_synthetic` description and a
 | synthetic-thrash.json | passing test, failing test, then 4 edits to src/server.js | thrash |
 | synthetic-silent.json | 1 failing `node index.js` as the latest step | silent_after_failure (with quietSeconds > 300) |
 | synthetic-recovering.json | 3 failing starts, a fix, a passing start, the real passing tests | not stuck |
+| synthetic-reading.json | a failing test, then 12 `observation` reads and nothing else | reading_no_action |
+| synthetic-done-failing.json | a passing test, an edit, a failing test; run `status: "done"` | done_with_failures (with status) |

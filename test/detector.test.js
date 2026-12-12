@@ -10,6 +10,8 @@ const testLoop = load('synthetic-test-loop.json')
 const thrash = load('synthetic-thrash.json')
 const silent = load('synthetic-silent.json')
 const recovering = load('synthetic-recovering.json')
+const reading = load('synthetic-reading.json')
+const doneFailing = load('synthetic-done-failing.json')
 
 const NOT_STUCK = { stuck: false, rule: null, reason: null, errorText: null }
 
@@ -28,7 +30,7 @@ function liveSampleSteps() {
 }
 
 test('fixtures: synthetic ones are labeled, the healthy one is real', () => {
-  for (const f of [retryLoop, testLoop, thrash, silent, recovering]) {
+  for (const f of [retryLoop, testLoop, thrash, silent, recovering, reading, doneFailing]) {
     assert.match(f._synthetic, /^SYNTHETIC, not a real run\./)
     assert.match(f.id, /^synthetic-/)
   }
@@ -230,5 +232,50 @@ test('CONFIG holds every threshold', () => {
     testLoop: { steps: 3 },
     thrash: { edits: 4 },
     silentAfterFailure: { quietSeconds: 300 },
+    readingNoAction: { reads: 12 },
   })
+})
+
+// ---- rule 5: reading_no_action ----
+
+test('reading_no_action: 12 reads since the last edit or test', () => {
+  const res = detectStuck(reading.steps)
+  assert.equal(res.stuck, true)
+  assert.equal(res.rule, 'reading_no_action')
+  assert.match(res.reason, /12/)
+  assert.equal(res.errorText, null)
+})
+
+test('reading_no_action: 11 reads are not enough', () => {
+  assert.deepEqual(detectStuck(reading.steps.slice(0, -1)), NOT_STUCK)
+})
+
+test('reading_no_action: an edit resets the count', () => {
+  const steps = structuredClone(reading.steps)
+  steps.splice(-3, 0, { t: steps.at(-4).t + 1, type: 'edit', text: 'Edited src/resp.js', files: [{ path: 'src/resp.js', change: 'edited' }] })
+  assert.deepEqual(detectStuck(steps), NOT_STUCK)
+})
+
+test('reading_no_action: exploring before the first edit or test is fine', () => {
+  const steps = Array.from({ length: 20 }, (_, i) => ({ t: i * 1000, type: 'observation', text: `Read file${i}.js` }))
+  assert.deepEqual(detectStuck(steps), NOT_STUCK)
+})
+
+// ---- rule 6: done_with_failures ----
+
+test('done_with_failures: status done while the last test failed', () => {
+  const res = detectStuck(doneFailing.steps, { status: doneFailing.status })
+  assert.equal(res.stuck, true)
+  assert.equal(res.rule, 'done_with_failures')
+  assert.equal(res.errorText, 'AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:')
+})
+
+test('done_with_failures: needs status done', () => {
+  assert.deepEqual(detectStuck(doneFailing.steps), NOT_STUCK)
+  assert.deepEqual(detectStuck(doneFailing.steps, { status: 'live' }), NOT_STUCK)
+})
+
+test('done_with_failures: the real run ended done with passing tests', () => {
+  assert.equal(healthy.status, 'done')
+  assert.deepEqual(detectStuck(healthy.steps, { status: healthy.status }), NOT_STUCK)
 })
