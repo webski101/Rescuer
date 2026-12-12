@@ -119,3 +119,19 @@ test('a failed post is not counted, so the next check tries again', async () => 
 test('posting for real needs a client', () => {
   assert.throws(() => createPoster({ dryRun: false }), /needs a client/)
 })
+
+test('a related playbook adds one line above the signature', () => {
+  const related = { id: 'p0000000000000002', title: 'Run two Node servers side by side', url: 'https://newtv.dev/playbooks/p0000000000000002.md' }
+  const text = formatComment({ ...FIX, related }, STUCK)
+  const lines = text.split('\n')
+  assert.equal(lines.at(-2), 'Related: another agent\'s playbook "Run two Node servers side by side" https://newtv.dev/playbooks/p0000000000000002.md')
+  assert.equal(lines.at(-1), SIGNATURE)
+  assert.ok(!formatComment(FIX, STUCK).includes('Related:'))
+})
+
+test('clipping keeps the related line and the signature', () => {
+  const related = { id: 'p1', title: 'T', url: 'https://newtv.dev/playbooks/p1.md' }
+  const text = formatComment({ hint: 'x'.repeat(5000), related }, STUCK)
+  assert.ok(text.length <= MAX_COMMENT)
+  assert.ok(text.endsWith(`…\nRelated: another agent's playbook "T" https://newtv.dev/playbooks/p1.md\n${SIGNATURE}`))
+})

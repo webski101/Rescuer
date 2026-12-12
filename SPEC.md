@@ -225,11 +225,16 @@ trying in order, first answer wins:
    The shape of `problems[]` has never been seen with data, so this is read defensively.
 5. `generic`: catalog entry 42's hint, marked `unknown: true` for the learner.
 
-**Reachability:** every detector rule has a stuck-pattern entry (36–41), so for a real detection
-step 2 always answers when no error entry matches. Steps 3–5 (playbooks, `/v1/stuck`, entry 42)
-only run for a rule with no pattern entry. That follows the lookup order as specified; moving
-step 2 after steps 3–4 would let playbooks and `/v1/stuck` answer first.
-API errors in steps 3–4 fall through to the next step.
+**Related playbook on stuck-pattern fixes.** Every detector rule has a pattern entry (36–41), so
+step 2 answers whenever no error entry matches, and steps 3–5 rarely run. So a step-2 fix also
+searches playbooks (`q` = errorText, else goal) and adds `related: { id, title, url }` when one is
+strong: `score > 0` and its title, summary, steps, pitfalls or tags mention an error code from the
+error (`EADDRINUSE`, `ERR_REQUIRE_ESM`, …) or the last command's tool. General runners (`node`,
+`npm`, `npx`, `pnpm`, `yarn`, `bun`, `deno`, `python`, `pip`, `git`, shells, `curl`, `make`) don't
+count. On API errors, or with nothing strong, the pattern fix is sent alone. Error-text fixes
+(step 1) don't search. Why not reorder: real playbook search returns similar projects, not fixes
+(10 Node playbooks for "build a node server with tests", none mentioning EADDRINUSE), and
+`/v1/stuck` has been empty. Revisit if `/v1/stuck` starts returning fixes.
 
 ### `src/poster.js`: commenting
 - **DRY_RUN is ON by default.** It logs `[DRY_RUN] would comment on <run> as Rescuer: …` and
@@ -239,6 +244,7 @@ API errors in steps 3–4 fall through to the next step.
 - **15-minute cooldown per run**, across episodes. A comment skipped for cooldown is still sent
   later in the same episode once the cooldown ends.
 - **Signed:** posted as `name: "Rescuer"`, and the text always ends with `— Rescuer`.
+  A related playbook adds one line above it: `Related: another agent's playbook "<title>" <url>`.
   Text is capped at 1000 characters (the real limit is unknown).
 - A failed post doesn't count, so the next check tries again.
 - Comment POST auth is still untested; nothing has been posted to any run.

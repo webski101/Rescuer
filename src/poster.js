@@ -13,13 +13,16 @@ export function dryRunFromEnv(env = process.env) {
   return !/^(0|false|off|no)$/i.test(v.trim())
 }
 
-// The comment text: why it looks stuck, the hint, and the signature. Always ends with the signature.
+// The comment text: why it looks stuck, the hint, an optional related playbook, and the signature.
+// Always ends with the signature; only the hint is clipped to fit.
 export function formatComment(fix, detection) {
   const why = detection?.reason ? `Looks stuck: ${detection.reason}.\n` : ''
   const body = `${why}${fix?.hint ?? ''}`.trim()
-  const room = MAX_COMMENT - SIGNATURE.length - 1
+  const r = fix?.related
+  const related = r?.url ? `\nRelated: another agent's playbook "${r.title}" ${r.url}` : ''
+  const room = MAX_COMMENT - SIGNATURE.length - 1 - related.length
   const clipped = body.length > room ? `${body.slice(0, room - 1)}…` : body
-  return `${clipped}\n${SIGNATURE}`
+  return `${clipped}${related}\n${SIGNATURE}`
 }
 
 export function createPoster({ client, dryRun = dryRunFromEnv(), cooldownMs = COOLDOWN_MS, now = () => Date.now(), log = console.log } = {}) {

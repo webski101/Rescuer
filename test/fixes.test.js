@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { CATALOG, findFix, validateCatalog, toolFrom, genericNudge } from '../src/fixes.js'
+import { CATALOG, findFix, validateCatalog, toolFrom, genericNudge, relatedPlaybook } from '../src/fixes.js'
 import { detectStuck } from '../src/detector.js'
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'))
@@ -221,4 +221,76 @@ test('toolFrom: the tool a command runs', () => {
     ['./node_modules/.bin/jest', 'jest'], ['', null], [undefined, null],
   ]
   for (const [cmd, tool] of cases) assert.equal(toolFrom(cmd), tool, String(cmd))
+})
+
+// ---- related playbook on stuck-pattern comments ----
+
+// Only the stuck pattern, so no error entry answers first.
+const PATTERN_ONLY = [TEST_CATALOG[2]]
+const pb = (id, title, score, extra = {}) => ({ id, title, score, summary: '', steps: [], pitfalls: [], tags: [], ...extra })
+
+test('related: a pattern fix gets a strong playbook that mentions the error code', async () => {
+  const client = fakeClient({ playbooks: { playbooks: [
+    pb('p0000000000000001', 'Build a chat server', 0.5),
+    pb('p0000000000000002', 'Run two Node servers side by side', 0.5, { pitfalls: ['EADDRINUSE: give each server its own PORT'] }),
+  ] } })
+  const detection = { stuck: true, rule: 'thrash', errorText: 'Error: listen EADDRINUSE: address already in use :::3000' }
+  const fix = await findFix({ detection, steps: [] }, { catalog: PATTERN_ONLY, client })
+  assert.equal(fix.source, 'catalog-pattern')
+  assert.equal(fix.id, 'edit-churn')
+  assert.deepEqual(fix.related, { id: 'p0000000000000002', title: 'Run two Node servers side by side', url: 'https://newtv.dev/playbooks/p0000000000000002.md' })
+  assert.deepEqual(client.calls, [['playbooks', { q: detection.errorText.slice(0, 200), kind: 'code' }]])
+})
+
+test('related: a specific tool from the last command counts', async () => {
+  const client = fakeClient({ playbooks: { playbooks: [pb('p0000000000000003', 'Migrate a schema', 0.5, { tags: ['prisma', 'postgres'] })] } })
+  const steps = [{ type: 'command', input: { command: 'npx prisma migrate dev' }, ok: false }]
+  const fix = await findFix({ detection: { rule: 'retry_loop', errorText: 'Error: P1001: Can\'t reach database server' }, steps }, { catalog: [{ id: 'loop', area: 'process', match: { rule: 'retry_loop' }, hint: 'Stop retrying.' }], client })
+  assert.equal(fix.related.id, 'p0000000000000003')
+})
+
+test('related: general runners (node, npm, git...) do not count as a mention', async () => {
+  const client = fakeClient({ playbooks: { playbooks: [pb('p0000000000000004', 'Set up a Node project with npm', 0.5)] } })
+  const steps = [{ type: 'command', input: { command: 'npm test' }, ok: false }]
+  const fix = await findFix({ detection: { rule: 'thrash', errorText: 'TypeError: x is not a function' }, steps }, { catalog: PATTERN_ONLY, client })
+  assert.equal(fix.related, undefined)
+})
+
+test('related: a playbook needs a positive score', async () => {
+  for (const score of [0, -0.5, undefined]) {
+    const client = fakeClient({ playbooks: { playbooks: [pb('p0000000000000005', 'Fix EADDRINUSE', score)] } })
+    const fix = await findFix({ detection: { rule: 'thrash', errorText: 'Error: listen EADDRINUSE :::3000' } }, { catalog: PATTERN_ONLY, client })
+    assert.equal(fix.source, 'catalog-pattern')
+    assert.equal(fix.related, undefined, `score ${score}`)
+  }
+})
+
+test('related: real playbook results with no mention add nothing', async () => {
+  const client = fakeClient({ playbooks: fixture('playbooks-node-server.json') })
+  const steps = [{ type: 'command', input: { command: 'node index.js' }, ok: false }]
+  const fix = await findFix({ detection: { rule: 'thrash', errorText: 'Error: listen EADDRINUSE: address already in use :::6379' }, steps }, { catalog: PATTERN_ONLY, client })
+  assert.equal(fix.id, 'edit-churn')
+  assert.equal(fix.related, undefined)
+})
+
+test('related: API errors or no client leave the pattern fix as it is', async () => {
+  const detection = { rule: 'thrash', errorText: 'Error: listen EADDRINUSE :::3000' }
+  const expected = { source: 'catalog-pattern', id: 'edit-churn', area: 'process', hint: TEST_CATALOG[2].hint }
+  assert.deepEqual(await findFix({ detection }, { catalog: PATTERN_ONLY, client: fakeClient({ fail: true }) }), expected)
+  assert.deepEqual(await findFix({ detection }, { catalog: PATTERN_ONLY }), expected)
+})
+
+test('related: error-text fixes do not search playbooks', async () => {
+  const client = fakeClient({ playbooks: { playbooks: [pb('p0000000000000006', 'Fix EADDRINUSE', 0.5)] } })
+  const fix = await findFix({ detection: { rule: 'retry_loop', errorText: 'Error: listen EADDRINUSE :::3000' } }, { catalog: TEST_CATALOG, client })
+  assert.equal(fix.source, 'catalog-error')
+  assert.equal(fix.related, undefined)
+  assert.equal(client.calls.length, 0)
+})
+
+test('relatedPlaybook: picks the first strong one', () => {
+  const list = [pb('p1', 'A', 0.5), pb('p2', 'Uses prisma', 0.5), pb('p3', 'Also prisma', 1)]
+  assert.equal(relatedPlaybook(list, { errorText: 'Error: x', tool: 'prisma' }).id, 'p2')
+  assert.equal(relatedPlaybook(list, { errorText: 'Error: x', tool: 'npm' }), null)
+  assert.equal(relatedPlaybook([], { errorText: 'EADDRINUSE', tool: null }), null)
 })

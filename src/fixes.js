@@ -102,6 +102,38 @@ export function toolFrom(command) {
 
 const lastCommand = (steps) => [...(steps ?? [])].reverse().find((s) => typeof s?.input?.command === 'string')?.input.command ?? null
 
+// Runners nearly every playbook mentions: not evidence that a playbook fits this error.
+const GENERAL_TOOLS = new Set(['node', 'npm', 'npx', 'pnpm', 'yarn', 'bun', 'deno', 'python', 'python3', 'pip', 'pip3',
+  'git', 'bash', 'sh', 'zsh', 'cat', 'ls', 'cd', 'echo', 'curl', 'make'])
+
+const errorCodes = (text) => [...new Set(String(text ?? '').match(/\b(?:E[A-Z]{3,}|ERR_[A-Z0-9_]+)\b/g) ?? [])].filter((c) => c !== 'ERROR')
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const playbookText = (p) => [p.title, p.summary, ...(p.steps ?? []), ...(p.pitfalls ?? []), ...(p.tags ?? [])]
+  .filter((x) => typeof x === 'string').join('\n')
+
+// The first playbook with a positive score whose text mentions an error code from errorText
+// (EADDRINUSE, ERR_REQUIRE_ESM...) or a specific tool (not node, npm, git...). Null if none.
+export function relatedPlaybook(playbooks, { errorText, tool }) {
+  const words = errorCodes(errorText)
+  if (tool && !GENERAL_TOOLS.has(tool)) words.push(tool)
+  if (!words.length || !Array.isArray(playbooks)) return null
+  const patterns = words.map((w) => new RegExp(`(^|[^\\w-])${escapeRe(w)}($|[^\\w-])`, 'i'))
+  return playbooks.find((p) => p?.score > 0 && typeof p.id === 'string' && typeof p.title === 'string'
+    && patterns.some((re) => re.test(playbookText(p)))) ?? null
+}
+
+// For a stuck-pattern fix: a strong related playbook as { id, title, url }, or null.
+async function relatedFor(client, q, { errorText, tool }) {
+  if (!client || !q) return null
+  try {
+    const { playbooks = [] } = await client.searchPlaybooks({ q: q.slice(0, 200), kind: 'code' })
+    const pb = relatedPlaybook(playbooks, { errorText, tool })
+    return pb ? { id: pb.id, title: pb.title.slice(0, 120), url: `https://newtv.dev/playbooks/${pb.id}.md` } : null
+  } catch {
+    return null
+  }
+}
+
 async function fromPlaybooks(client, q) {
   if (!client || !q) return null
   try {
@@ -145,7 +177,7 @@ export function genericNudge(catalog = CATALOG) {
     : { source: 'generic', id: 'unknown', hint: DEFAULT_NUDGE, unknown: true }
 }
 
-// Returns { source, id, hint, area?, unknown? }. source: 'catalog-error' | 'catalog-pattern' | 'playbook' | 'stuck' | 'generic'.
+// Returns { source, id, hint, area?, unknown?, related? }. related (stuck patterns only): { id, title, url }. source: 'catalog-error' | 'catalog-pattern' | 'playbook' | 'stuck' | 'generic'.
 export async function findFix({ detection, steps, goal } = {}, { catalog = CATALOG, client } = {}) {
   const errorText = detection?.errorText ?? null
   const rule = detection?.rule ?? null
@@ -153,10 +185,15 @@ export async function findFix({ detection, steps, goal } = {}, { catalog = CATAL
   const byError = matchByError(catalog, { errorText, rule })
   if (byError) return { source: 'catalog-error', id: byError.id, area: byError.area, hint: byError.hint }
 
+  const tool = toolFrom(lastCommand(steps))
   const byRule = matchByRule(catalog, { rule })
-  if (byRule) return { source: 'catalog-pattern', id: byRule.id, area: byRule.area, hint: byRule.hint }
+  if (byRule) {
+    const fix = { source: 'catalog-pattern', id: byRule.id, area: byRule.area, hint: byRule.hint }
+    const related = await relatedFor(client, errorText ?? goal, { errorText, tool })
+    return related ? { ...fix, related } : fix
+  }
 
   return (await fromPlaybooks(client, errorText ?? goal))
-    ?? (await fromStuck(client, toolFrom(lastCommand(steps))))
+    ?? (await fromStuck(client, tool))
     ?? genericNudge(catalog)
 }
