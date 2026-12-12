@@ -79,12 +79,18 @@ export function createMemoryStore() {
 
 // `pool` can be injected (tests); otherwise one is made from connectionString.
 export async function createPgStore({ connectionString, pool } = {}) {
-  if (!pool) {
+  const ownPool = !pool
+  if (ownPool) {
     if (!connectionString) throw new Error('createPgStore needs a connectionString or a pool')
     const { default: pg } = await import('pg')
     pool = new pg.Pool({ connectionString, max: 3 })
   }
-  await pool.query(SCHEMA)
+  try {
+    await pool.query(SCHEMA)
+  } catch (error) {
+    if (ownPool) await pool.end().catch(() => {})
+    throw error
+  }
   const fromRow = (row) => ({
     runId: row.run_id,
     errorText: row.error_text,

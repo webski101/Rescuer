@@ -274,3 +274,34 @@ The connection string is never logged.
 ### Tests
 The store contract runs against memory always, and against Postgres when `TEST_DATABASE_URL` is set
 (never `DATABASE_URL`: the tests empty the table). It passed against a local Postgres 16.
+
+## Server
+
+`node src/server.js` (or `npm start`) binds `0.0.0.0:$PORT` (default 10000).
+
+**Loop, every 30 s** (`SERVER_CONFIG.intervalMs`): `GET /v1/live` → runs whose `tags` include
+`rescuer` (any case) and whose `public` isn't false → for each: trajectory → `detectStuck(steps,
+{ quietSeconds, status })` → if stuck, `findFix(…, { client, learned: store })` → `poster.handle`
+→ on a hint, `learner.track`; if not stuck, `poster.handle` ends the episode. Then
+`learner.checkAll()`. Every stage has its own try/catch: a failing live list, run, store or learner
+becomes an `error` event and the loop goes on. An overlapping tick is skipped.
+
+**Pages:** `GET /health` → 200 `ok` (also while starting). `GET /` → dashboard: streams watched,
+hints (dry run / posted, since restart), posted hints that worked, dry-run hints followed by a pass,
+fixes learned (distinct error signature + fix, from the store), last 10 events; refreshes every
+30 s. It shows run ids, goals, rules and fix ids, never error or comment text, all HTML-escaped.
+
+**Startup:** listens first, then connects Postgres with 6 tries 10 s apart (a new Blueprint's
+database may still be starting), then falls back to memory and says so on the dashboard.
+`NEWTV_AGENT_TOKEN` (optional) is sent as `X-Agent-Token` on comment posts only; it and
+`DATABASE_URL` are never logged.
+
+## Deploy (Render Blueprint)
+
+`render.yaml`: web service `rescuer` (Node, plan `starter`, region `oregon`, `npm ci`,
+`node src/server.js`, health check `/health`) with `NODE_VERSION=22`, `DRY_RUN=1`,
+`NEWTV_AGENT_TOKEN` (`sync: false`: entered in Render), and `DATABASE_URL` from the database's
+`connectionString` (the internal URL, no SSL inside Render). Database `rescuer-db`: plan
+`basic-256mb`, Postgres 16, same region, `ipAllowList: []` (no outside access).
+Checked with Render's Blueprint validation API on 2026-12-12: valid, 2 resources; the same API
+rejects a wrong plan, runtime or database property, so the check is real.

@@ -1,0 +1,227 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import http from 'node:http'
+import { createApp, createHandler, renderDashboard, isWatched, connectStore, SERVER_CONFIG } from '../src/server.js'
+import { createPoster } from '../src/poster.js'
+import { createLearner } from '../src/learner.js'
+import { createMemoryStore } from '../src/store.js'
+
+const load = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'))
+const recovering = load('synthetic-recovering.json') // stuck at 15 steps, tests pass at 19
+const healthy = load('trajectory.json')
+const liveShape = load('live.json').live[0] // a real live-list item, for its shape
+
+const item = (id, tags, extra = {}) => ({ ...liveShape, id, goal: `Goal of ${id}`, tags, quietSeconds: 20, ...extra })
+
+// A fake NewTv.Dev: live list and trajectories we control; posting must never happen.
+function fakeNewTv() {
+  const f = {
+    live: [],
+    liveError: null,
+    runs: {}, // id → { run, shown, error }
+    posted: [],
+    trajectoryCalls: [],
+    async liveList() { if (f.liveError) throw f.liveError; return f.live },
+    async getTrajectory(id) {
+      f.trajectoryCalls.push(id)
+      const r = f.runs[id]
+      if (!r) throw new Error(`no run ${id}`)
+      if (r.error) throw r.error
+      return { ...r.run, id, steps: r.run.steps.slice(0, r.shown ?? r.run.steps.length) }
+    },
+    async searchPlaybooks() { return { playbooks: [], total: 0 } },
+    async stuckLookup() { return { problems: [] } },
+    async postComment(id, body) { f.posted.push({ id, ...body }) },
+  }
+  return f
+}
+
+function setup({ store = createMemoryStore() } = {}) {
+  const client = fakeNewTv()
+  const logs = []
+  const log = (m) => logs.push(m)
+  const poster = createPoster({ client, dryRun: true, log })
+  const learner = createLearner({ client, store })
+  const app = createApp({ client, store, poster, learner, log })
+  return { app, client, store, logs, learner }
+}
+
+test('isWatched: public runs tagged rescuer, any case', () => {
+  assert.equal(isWatched(item('r1', ['nextjs', 'rescuer'])), true)
+  assert.equal(isWatched(item('r1', ['Rescuer'])), true)
+  assert.equal(isWatched(item('r1', ['nextjs'])), false)
+  assert.equal(isWatched(item('r1', ['rescuer'], { public: false })), false)
+  assert.equal(isWatched({ tags: ['rescuer'] }), false)
+  assert.equal(isWatched({ id: 'r1' }), false)
+})
+
+test('tick: hints a stuck tagged run (dry run), ignores healthy and untagged runs', async () => {
+  const { app, client, logs, learner } = setup()
+  client.live = [item('stuck', ['rescuer']), item('fine', ['rescuer']), item('other', ['nextjs'])]
+  client.runs = { stuck: { run: recovering, shown: 15 }, fine: { run: healthy }, other: { run: recovering, shown: 15 } }
+
+  await app.tick()
+  assert.deepEqual(app.state.watched.map((r) => r.id), ['stuck', 'fine'])
+  assert.ok(!client.trajectoryCalls.includes('other'), 'untagged runs are not even fetched')
+  assert.deepEqual(app.state.hints, { dry: 1, posted: 0, failed: 0 })
+  assert.equal(client.posted.length, 0, 'DRY_RUN: nothing posted')
+  assert.ok(logs.some((l) => l.startsWith('[DRY_RUN] would comment on stuck as Rescuer:')))
+  assert.equal(app.state.events[0].kind, 'hint (dry run)')
+  assert.match(app.state.events[0].text, /^retry_loop → catalog-error 13$/)
+  assert.deepEqual(learner.watching(), ['stuck'])
+})
+
+test('tick: one hint per stuck episode', async () => {
+  const { app, client } = setup()
+  client.live = [item('stuck', ['rescuer'])]
+  client.runs = { stuck: { run: recovering, shown: 15 } }
+  await app.tick()
+  await app.tick()
+  await app.tick()
+  assert.equal(app.state.hints.dry, 1)
+})
+
+test('tick: the learner records a pass after the hint', async () => {
+  const { app, client, store } = setup()
+  client.live = [item('stuck', ['rescuer'])]
+  client.runs = { stuck: { run: recovering, shown: 15 } }
+  await app.tick()
+  client.runs.stuck.shown = 19
+  await app.tick()
+  assert.equal(app.state.events[0].kind, 'worked')
+  assert.match(app.state.events[0].text, /\(dry run\)$/)
+  assert.deepEqual(await app.stats(), { workedPosted: 0, workedDry: 1, learned: 0, storeError: null })
+  assert.equal((await store.list())[0].posted, false)
+})
+
+test('errors: a failing live list never crashes the loop', async () => {
+  const { app, client } = setup()
+  client.liveError = new Error('ECONNRESET')
+  await app.tick()
+  assert.equal(app.state.ticks, 1)
+  assert.deepEqual(app.state.events[0], { ...app.state.events[0], kind: 'error', runId: null, text: 'live list: ECONNRESET' })
+  client.liveError = null
+  client.live = [item('stuck', ['rescuer'])]
+  client.runs = { stuck: { run: recovering, shown: 15 } }
+  await app.tick()
+  assert.equal(app.state.hints.dry, 1, 'and the next tick works')
+})
+
+test('errors: one bad run does not stop the others', async () => {
+  const { app, client } = setup()
+  client.live = [item('broken', ['rescuer']), item('weird', ['rescuer']), item('stuck', ['rescuer'])]
+  client.runs = {
+    broken: { run: recovering, error: new Error('HTTP 500') },
+    weird: { run: { steps: 'not a list', status: 42 } },
+    stuck: { run: recovering, shown: 15 },
+  }
+  await app.tick()
+  assert.equal(app.state.hints.dry, 1)
+  assert.ok(app.state.events.some((e) => e.kind === 'error' && e.runId === 'broken' && e.text === 'HTTP 500'))
+})
+
+test('errors: a failing learner or store is logged, not thrown', async () => {
+  const { app, client } = setup()
+  app.state.watched = []
+  client.live = []
+  const badLearner = { checkAll: async () => { throw new Error('boom') }, track() {} }
+  const badStore = { list: async () => { throw new Error('ECONNREFUSED') }, bestFor: async () => { throw new Error('ECONNREFUSED') } }
+  const poster = createPoster({ client, dryRun: true, log: () => {} })
+  const app2 = createApp({ client, store: badStore, poster, learner: badLearner, log: () => {} })
+  await app2.tick()
+  assert.equal(app2.state.events[0].text, 'learner: boom')
+  assert.deepEqual(await app2.stats(), { workedPosted: null, workedDry: null, learned: null, storeError: 'ECONNREFUSED' })
+  // a store that fails during lookup still lets the hint through
+  client.live = [item('stuck', ['rescuer'])]
+  client.runs = { stuck: { run: recovering, shown: 15 } }
+  const learner = createLearner({ client, store: createMemoryStore() })
+  const app3 = createApp({ client, store: badStore, poster, learner, log: () => {} })
+  await app3.tick()
+  assert.equal(app3.state.hints.dry, 1)
+})
+
+test('a tick that overlaps a running one is skipped', async () => {
+  const { app, client } = setup()
+  let release
+  client.liveList = () => new Promise((r) => { release = () => r([]) })
+  const first = app.tick()
+  assert.deepEqual(await app.tick(), { skipped: true })
+  release()
+  assert.deepEqual(await first, { skipped: false })
+})
+
+test('events: only the last 10 are kept, newest first', async () => {
+  const { app, client } = setup()
+  client.liveError = new Error('down')
+  for (let i = 0; i < 15; i++) await app.tick()
+  assert.equal(app.state.events.length, SERVER_CONFIG.maxEvents)
+  assert.equal(app.state.ticks, 15)
+})
+
+test('dashboard: numbers, auto-refresh every 30 s, and escaped goals', () => {
+  const state = {
+    startedAt: 0, storage: 'postgres', dryRun: true, ticks: 3, lastTickAt: 0,
+    watched: [{ id: 'r1', goal: '<script>alert(1)</script>', quietSeconds: 12 }],
+    hints: { dry: 2, posted: 0, failed: 0 },
+    events: [{ at: '2026-12-12T19:00:00.000Z', kind: 'hint (dry run)', runId: 'r1', text: 'retry_loop → catalog-error 13 <b>' }],
+  }
+  const html = renderDashboard(state, { workedPosted: 0, workedDry: 1, learned: 0, storeError: null })
+  assert.match(html, /<meta http-equiv="refresh" content="30">/)
+  assert.match(html, /DRY RUN/)
+  assert.match(html, /<b>1<\/b>streams watched/)
+  assert.match(html, /<b>2<\/b>hints \(dry run\)/)
+  assert.match(html, /<b>0<\/b>hints posted/)
+  assert.match(html, /<b>1<\/b>dry-run hints followed by a pass/)
+  assert.match(html, /<b>0<\/b>fixes learned/)
+  assert.ok(!html.includes('<script>'), 'goals are escaped')
+  assert.ok(html.includes('&lt;script&gt;'))
+  assert.ok(html.includes('catalog-error 13 &lt;b&gt;'))
+  assert.ok(!html.includes('lost on restart'), 'no memory warning with postgres')
+  assert.match(renderDashboard({ ...state, storage: 'memory (no DATABASE_URL)' }, { storeError: null }), /lost on restart/)
+})
+
+test('http: /health is 200, / is the dashboard, others are 404/405', async () => {
+  const { app } = setup()
+  const server = http.createServer(createHandler(app))
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  const base = `http://127.0.0.1:${server.address().port}`
+  try {
+    const health = await fetch(`${base}/health`)
+    assert.equal(health.status, 200)
+    assert.equal(await health.text(), 'ok')
+    const home = await fetch(`${base}/`)
+    assert.equal(home.status, 200)
+    assert.match(home.headers.get('content-type'), /text\/html/)
+    assert.match(await home.text(), /<title>Rescuer<\/title>/)
+    assert.equal((await fetch(`${base}/nope`)).status, 404)
+    assert.equal((await fetch(`${base}/health`, { method: 'POST' })).status, 405)
+  } finally {
+    server.close()
+  }
+})
+
+test('connectStore: memory without DATABASE_URL', async () => {
+  const { store, storage } = await connectStore({ databaseUrl: '' })
+  assert.equal(store.kind, 'memory')
+  assert.match(storage, /no DATABASE_URL/)
+})
+
+test('connectStore: retries while the database starts, never logs the URL', async () => {
+  const logs = []
+  let calls = 0
+  const createPg = async () => { calls += 1; if (calls < 3) throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }); return { kind: 'postgres' } }
+  const url = 'postgres://rescuer:s3cret@dpg-x/rescuer'
+  const res = await connectStore({ databaseUrl: url, tries: 5, waitMs: 0, log: (m) => logs.push(m), createPg, sleep: async () => {} })
+  assert.equal(res.storage, 'postgres')
+  assert.equal(calls, 3)
+  assert.equal(logs.length, 2)
+  assert.ok(logs.every((l) => !l.includes('s3cret') && !l.includes(url)))
+})
+
+test('connectStore: falls back to memory when the database never comes up', async () => {
+  const createPg = async () => { throw new Error('nope') }
+  const res = await connectStore({ databaseUrl: 'postgres://x', tries: 3, waitMs: 0, log: () => {}, createPg, sleep: async () => {} })
+  assert.equal(res.store.kind, 'memory')
+  assert.match(res.storage, /unreachable/)
+})

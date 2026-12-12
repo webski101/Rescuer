@@ -1,0 +1,32 @@
+# Render Blueprint for Rescuer: one web service and one Postgres database.
+# DRY_RUN=1 keeps Rescuer from posting comments; it only logs what it would say.
+
+services:
+  - type: web
+    name: rescuer
+    runtime: node
+    plan: starter
+    region: oregon
+    buildCommand: npm ci
+    startCommand: node src/server.js
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DRY_RUN
+        value: "1"
+      - key: NEWTV_AGENT_TOKEN
+        sync: false # entered in the Render dashboard when the Blueprint is created
+      - key: DATABASE_URL
+        fromDatabase:
+          name: rescuer-db
+          property: connectionString # the internal URL: no SSL needed inside Render
+
+databases:
+  - name: rescuer-db
+    plan: basic-256mb
+    region: oregon # same region as the service, for the internal URL
+    databaseName: rescuer
+    user: rescuer
+    postgresMajorVersion: "16"
+    ipAllowList: [] # no access from outside Render

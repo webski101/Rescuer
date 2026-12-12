@@ -73,6 +73,19 @@ test('postComment: POST /v1/runs/:id/comments with name and text (fake fetch onl
   await assert.rejects(() => createClient({ fetch }).postComment(RUN, { name: 'Rescuer', text: ' ' }), TypeError)
 })
 
+test('postComment: sends the agent token only when given, and only on comments', async () => {
+  const fetch = fakeFetch(200, '{}')
+  const client = createClient({ fetch, agentToken: 'ntv_fake' })
+  await client.postComment(RUN, { name: 'Rescuer', text: 'hi' })
+  assert.equal(fetch.calls[0].init.headers['X-Agent-Token'], 'ntv_fake')
+  const reads = fakeFetch(200, fixture('live.json'))
+  await createClient({ fetch: reads, agentToken: 'ntv_fake' }).liveList()
+  assert.equal(reads.calls[0].init.headers['X-Agent-Token'], undefined)
+  const anon = fakeFetch(200, '{}')
+  await createClient({ fetch: anon }).postComment(RUN, { name: 'Rescuer', text: 'hi' })
+  assert.equal(anon.calls[0].init.headers['X-Agent-Token'], undefined)
+})
+
 test('getTrajectory: GET /v1/runs/:id/trajectory, steps use the observed fields', async () => {
   const fetch = fakeFetch(200, fixture('trajectory.json'))
   const run = await createClient({ fetch }).getTrajectory('rab71a1cebdacc8af23b5')
