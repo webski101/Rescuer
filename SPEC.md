@@ -143,3 +143,35 @@ They are named `test/fixtures/synthetic-*.json` and carry a top-level `_syntheti
 - The fallback can still pick a vague line (e.g. `Build failed with 2 errors`) when the output
   names no error.
 - Live-stream `note` steps carry `index` and `title` but no `tool`.
+
+## Fixes and posting
+
+### `src/fixes.js`: finding one fix
+The Challenge catalog is data (`CATALOG`), not code. Each entry:
+`{ id, area, match: { error?: RegExp, rule?: "retry_loop" | "test_loop" | "thrash" | "silent_after_failure" }, hint }`.
+`validateCatalog` rejects missing fields, duplicate ids, non-RegExp errors and unknown rules.
+**Status: the catalog is empty**; the 42 entries wait for the "Challenge catalog" section above.
+
+`findFix({ detection, steps, goal }, { catalog, client })` returns `{ source, id, hint, area? }`,
+trying in order, first answer wins:
+1. `catalog-error`: the first entry whose `match.error` matches `detection.errorText`
+   (and whose `match.rule` equals `detection.rule`, if it has one).
+2. `catalog-pattern`: the first entry with only `match.rule`, equal to `detection.rule`.
+3. `playbook`: `GET /v1/playbooks?q=<errorText, else goal>&kind=code`; the first playbook whose
+   `score` isn't negative. The hint quotes its title, first pitfall (or summary) and its link.
+4. `stuck`: `GET /v1/stuck?tool=<tool of the last command>`; the first problem with a text field.
+   The shape of `problems[]` has never been seen with data, so this is read defensively.
+5. `generic`: a short nudge to read the full error once and change one thing.
+API errors in steps 3–4 fall through to the next step.
+
+### `src/poster.js`: commenting
+- **DRY_RUN is ON by default.** It logs `[DRY_RUN] would comment on <run> as Rescuer: …` and
+  never calls the API. Only `DRY_RUN=0|false|off|no` turns it off.
+- **One comment per stuck episode.** An episode starts when a run turns stuck and ends when a check
+  says it isn't.
+- **15-minute cooldown per run**, across episodes. A comment skipped for cooldown is still sent
+  later in the same episode once the cooldown ends.
+- **Signed:** posted as `name: "Rescuer"`, and the text always ends with `— Rescuer`.
+  Text is capped at 1000 characters (the real limit is unknown).
+- A failed post doesn't count, so the next check tries again.
+- Comment POST auth is still untested; nothing has been posted to any run.

@@ -64,6 +64,15 @@ test('runComments: rejects an empty run id and escapes odd ones', async () => {
   assert.equal(fetch.calls[0].url.pathname, '/v1/runs/..%2Fagents/comments')
 })
 
+test('postComment: POST /v1/runs/:id/comments with name and text (fake fetch only)', async () => {
+  const fetch = fakeFetch(200, '{}')
+  await createClient({ fetch }).postComment(RUN, { name: 'Rescuer', text: 'Try a free port.' })
+  assert.equal(fetch.calls[0].init.method, 'POST')
+  assert.equal(fetch.calls[0].url.pathname, `/v1/runs/${RUN}/comments`)
+  assert.deepEqual(JSON.parse(fetch.calls[0].init.body), { name: 'Rescuer', text: 'Try a free port.' })
+  await assert.rejects(() => createClient({ fetch }).postComment(RUN, { name: 'Rescuer', text: ' ' }), TypeError)
+})
+
 test('getTrajectory: GET /v1/runs/:id/trajectory, steps use the observed fields', async () => {
   const fetch = fakeFetch(200, fixture('trajectory.json'))
   const run = await createClient({ fetch }).getTrajectory('rab71a1cebdacc8af23b5')

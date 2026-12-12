@@ -69,6 +69,14 @@ export function createClient({ base = DEFAULT_BASE, fetch = globalThis.fetch } =
       return data.comments
     },
 
+    // POST /v1/runs/:id/comments {name, text}. Auth and response shape are undocumented and
+    // untested against the real API (see SPEC.md). Only poster.js calls this, and only with DRY_RUN off.
+    async postComment(runId, { name, text }) {
+      if (typeof text !== 'string' || !text.trim()) throw new TypeError('postComment needs text')
+      const { data } = await request(runPath(runId, '/comments'), { method: 'POST', body: { name, text } })
+      return data
+    },
+
     // GET /v1/runs/:id/trajectory → the whole run, with `steps` (see SPEC.md "Step fields").
     async getTrajectory(runId) {
       const { data } = await request(runPath(runId, '/trajectory'))
