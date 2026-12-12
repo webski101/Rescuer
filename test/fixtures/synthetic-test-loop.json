@@ -1,0 +1,203 @@
+{
+  "_synthetic": "SYNTHETIC, not a real run. npm test fails three times in a row, with a different error each time. Built by scripts/make-synthetic-fixtures.js from the real trajectory rab71a1cebdacc8af23b5.",
+  "id": "synthetic-test-loop",
+  "source": "external",
+  "agent": {
+    "name": "Claude Code",
+    "model": null,
+    "family": "claude"
+  },
+  "links": [],
+  "goal": "Build a tiny Redis-compatible server in Node.js with no dependencies (node:net): parse the RESP2 protocol and support PING, ECHO, SET (with EX expiry), GET, DEL, EXISTS, INCR, EXPIRE, TTL and KEYS with glob patterns. Write node:test tests that talk to it over a real TCP socket using RESP, including pipelined commands and key expiry. Make npm test pass.",
+  "kind": "code",
+  "tags": [
+    "nodejs",
+    "redis",
+    "networking",
+    "tcp"
+  ],
+  "project": "mini-redis",
+  "site": null,
+  "status": "live",
+  "answer": null,
+  "startedAt": "2026-10-31T15:02:04.787Z",
+  "endedAt": null,
+  "stepCount": 15,
+  "steps": [
+    {
+      "t": 4505,
+      "type": "command",
+      "text": "Show package.json, files, node version",
+      "input": {
+        "command": "cat package.json; ls -la; node --version"
+      },
+      "output": "{\n  \"name\": \"mini-redis\",\n  \"version\": \"1.0.0\",\n  \"description\": \"\",\n  \"main\": \"index.js\",\n  \"scripts\": {\n    \"test\": \"echo \\\"Error: no test specified\\\" && exit 1\"\n  },\n  \"keywords\": [],\n  \"author\": \"\",\n  \"license\": \"ISC\",\n  \"type\": \"commonjs\"\n}\ntotal 8\ndrwxr-xr-x@  4 petros  wheel  128 Oct 31 08:02 .\ndrwxr-xr-x@ 12 petros  wheel  384 Oct 31 08:02 ..\ndrwxr-xr-x@  9 petros  wheel  288 Oct 31 08:02 .git\n-rw-r--r--@  1 petros  wheel  246 Oct 31 08:02 package.json\nv24.19.0",
+      "ok": true
+    },
+    {
+      "t": 35679,
+      "type": "edit",
+      "text": "Created src/resp.js",
+      "files": [
+        {
+          "path": "src/resp.js",
+          "change": "created",
+          "diff": "'use strict';\n\n// RESP2 encoding and incremental decoding.\n// Bulk strings are kept as Buffers so the protocol stays binary-safe.\n\nconst CRLF = '\\r\\n';\nconst MAX_BULK_LEN = 512 * 1024 * 1024;\nconst MAX_INLINE_LEN = 64 * 1024;\n\nclass ProtocolError extends Error {}\n\n// An error reply (\"-ERR ...\") received from the other side.\nclass ReplyError extends Error {}\n\n// Marker for values that must be sent as RESP simple strings (\"+OK\").\nclass SimpleString {\n  constructor(value) {\n    this.value = value;\n  }\n}\n\nconst simple = (s) => new SimpleString(s);\n\nfunction encode(value) {\n  if (value === null || value === undefined) return Buffer.from('$-1\\r\\n');\n  if (value instanceof SimpleString) return Buffer.from(`+${value.value}${CRLF}`);\n  if (value instanceof Error) return Buffer.from(`-${value.message.replace(/[\\r\\n]+/g, ' ')}${CRLF}`);\n  if (typeof value === 'number' || typeof value === 'bigint') return Buffer.from(`:${value}${CRLF}`);\n  if (typeof value === 'string') value = Buffer.from(value);\n  if (Buffer.isBuffer(value)) {\n    return Buffer.concat([Buffer.from(`$${value.length}${CRLF}`), value, Buffer.from(CRLF)]);\n  }\n  if (Array.isArray(value)) {\n    return Buffer.concat([Buffer.from(`*${value.length}${CRLF}`), ...value.map(encode)]);\n  }\n  throw new TypeError(`cannot encode ${typeof value}`);\n}\n\n// Encodes a command as an array of bulk strings, the way clients send it.\nfunction encodeCommand(...args) {\n  return encode(args.map((a) => (Buffer.isBuffer(a) ? a : String(a))));\n}\n\n// Reads a CRLF-terminated line starting at `start`.\n// Returns { line, next } or null if the line is incomplete.\nfunction readLine(buf, start, maxLen) {\n  const end = buf.indexOf(CRLF, start);\n  if (end === -1) {\n    if (buf.length - start > maxLen) throw new ProtocolError('too big inline request');\n    return null;\n  }\n  return { line: buf.toString('latin1', start, end), next: end + 2 };\n}\n\nfunction parseInteger(text, what) {\n  if (!/^-?\\d+$/.test(text)) throw new ProtocolError(`invalid ${what}`);\n  return Number(text);\n}\n\n// Parses one RESP value starting at `offset`.\n// Returns { value, next } or null when more bytes are needed.\n// With `inline` set, a line not starting with a RESP type byte is treated as an\n// inline command (\"PING\\r\\n\"), as real Redis does for telnet-style clients.\nfunction parse(buf, offset = 0, { inline = false } = {}) {\n  if (offset >= buf.length) return null;\n  const type = buf[offset];\n\n  switch (type) {\n    case 0x2b /* + */:\n    case 0x2d /* - */:\n    case 0x3a /* : */: {\n      const r = readLine(buf, offset + 1, MAX_INLINE_LEN);\n      if (!r) return null;\n      let value;\n      if (type === 0x2b) value = r.line;\n      else if (type === 0x2d) value = new ReplyError(r.line);\n      else value = parseInteger(r.line, 'integer');\n      return { value, next: r.next };\n    }\n    case 0x24 /* $ */: {\n      const r = readLine(buf, offset + 1, 32);\n      if (!r) return null;\n      const len = parseInteger(r.line, 'bulk length');\n      if (len === -1) return …"
+        }
+      ]
+    },
+    {
+      "t": 44441,
+      "type": "edit",
+      "text": "Created src/glob.js",
+      "files": [
+        {
+          "path": "src/glob.js",
+          "change": "created",
+          "diff": "'use strict';\n\n// Redis-style glob matching (same rules as Redis's stringmatchlen):\n//   *       any sequence of characters, including none\n//   ?       exactly one character\n//   [abc]   one of the listed characters; [^abc] negates; [a-z] is a range\n//   \\x      the literal character x\nfunction globMatch(pattern, str, p = 0, s = 0) {\n  while (p < pattern.length) {\n    const c = pattern[p];\n\n    if (c === '*') {\n      while (pattern[p + 1] === '*') p++;\n      if (p + 1 === pattern.length) return true;\n      for (let i = s; i <= str.length; i++) {\n        if (globMatch(pattern, str, p + 1, i)) return true;\n      }\n      return false;\n    }\n\n    if (s >= str.length) return false;\n\n    if (c === '?') {\n      p++;\n      s++;\n      continue;\n    }\n\n    if (c === '[') {\n      p++;\n      const negate = pattern[p] === '^';\n      if (negate) p++;\n      let matched = false;\n      while (p < pattern.length && pattern[p] !== ']') {\n        if (pattern[p] === '\\\\' && p + 1 < pattern.length) {\n          p++;\n          if (pattern[p] === str[s]) matched = true;\n        } else if (pattern[p + 1] === '-' && p + 2 < pattern.length && pattern[p + 2] !== ']') {\n          let lo = pattern[p];\n          let hi = pattern[p + 2];\n          if (lo > hi) [lo, hi] = [hi, lo];\n          if (str[s] >= lo && str[s] <= hi) matched = true;\n          p += 2;\n        } else if (pattern[p] === str[s]) {\n          matched = true;\n        }\n        p++;\n      }\n      // An unterminated class is treated as ending at the end of the pattern.\n      if (negate) matched = !matched;\n      if (!matched) return false;\n      p++;\n      s++;\n      continue;\n    }\n\n    if (c === '\\\\' && p + 1 < pattern.length) p++;\n    if (pattern[p] !== str[s]) return false;\n    p++;\n    s++;\n  }\n  return s === str.length;\n}\n\nmodule.exports = { globMatch };\n"
+        }
+      ]
+    },
+    {
+      "t": 72617,
+      "type": "edit",
+      "text": "Created src/server.js",
+      "files": [
+        {
+          "path": "src/server.js",
+          "change": "created",
+          "diff": "'use strict';\n\nconst net = require('node:net');\nconst { Decoder, ProtocolError, encode, simple } = require('./resp');\nconst { globMatch } = require('./glob');\n\nconst OK = simple('OK');\nconst MAX_INT64 = 2n ** 63n - 1n;\nconst MIN_INT64 = -(2n ** 63n);\n\nconst err = (msg) => new Error(msg);\nconst wrongArity = (name) => err(`ERR wrong number of arguments for '${name}' command`);\nconst NOT_INTEGER = err('ERR value is not an integer or out of range');\nconst SYNTAX = err('ERR syntax error');\n\n// Keys are stored as latin1 strings so every byte maps to one char; this keeps\n// keys binary-safe and lets glob matching work byte by byte.\nconst keyOf = (buf) => buf.toString('latin1');\n\nfunction parseInt64(buf) {\n  const text = buf.toString('latin1');\n  if (!/^-?(0|[1-9]\\d*)$/.test(text) || text === '-0') return null;\n  const n = BigInt(text);\n  return n < MIN_INT64 || n > MAX_INT64 ? null : n;\n}\n\nclass Store {\n  constructor(now) {\n    this.now = now;\n    this.data = new Map(); // key -> { value: Buffer, expiresAt: ms | null }\n  }\n\n  // Returns the live entry for `key`, lazily deleting it if it has expired.\n  entry(key) {\n    const e = this.data.get(key);\n    if (!e) return undefined;\n    if (e.expiresAt !== null && e.expiresAt <= this.now()) {\n      this.data.delete(key);\n      return undefined;\n    }\n    return e;\n  }\n\n  // Actively evicts expired keys so unread keys don't linger forever.\n  sweep() {\n    const now = this.now();\n    for (const [key, e] of this.data) {\n      if (e.expiresAt !== null && e.expiresAt <= now) this.data.delete(key);\n    }\n  }\n}\n\n// Parses an expiry amount; returns milliseconds or an Error to reply with.\nfunction expiryMs(buf, unitMs, command) {\n  const n = parseInt64(buf);\n  if (n === null) return NOT_INTEGER;\n  if (n <= 0n) return err(`ERR invalid expire time in '${command}' command`);\n  const ms = n * BigInt(unitMs);\n  if (ms > BigInt(Number.MAX_SAFE_INTEGER)) return err(`ERR invalid expire time in '${command}' command`);\n  return Number(ms);\n}\n\n// name -> { arity, run(store, args) }. Positive arity is exact, negative is a\n// minimum (counting the command name), matching Redis's convention.\nconst commands = {\n  ping: {\n    arity: -1,\n    run: (_, args) => {\n      if (args.length > 2) return wrongArity('ping');\n      return args.length === 2 ? args[1] : simple('PONG');\n    },\n  },\n\n  echo: { arity: 2, run: (_, [, msg]) => msg },\n\n  get: {\n    arity: 2,\n    run: (store, [, key]) => store.entry(keyOf(key))?.value ?? null,\n  },\n\n  set: {\n    arity: -3,\n    run: (store, args) => {\n      const key = keyOf(args[1]);\n      let ttl = null;\n      let nx = false;\n      let xx = false;\n      for (let i = 3; i < args.length; i++) {\n        const opt = args[i].toString().toUpperCase();\n        if ((opt === 'EX' || opt === 'PX') && ttl === null && i + 1 < args.length) {\n          ttl = expiryMs(args[++i], opt === 'EX' ? 1000 : 1, 'set');\n          if (ttl instanceof Error) return ttl;\n        } else if (opt === 'NX' && !xx) {\n          nx = true…"
+        }
+      ]
+    },
+    {
+      "t": 77828,
+      "type": "edit",
+      "text": "Edited src/server.js",
+      "files": [
+        {
+          "path": "src/server.js",
+          "change": "edited",
+          "diff": "-       if (current === null || current === MAX_INT64) {\n        return e && current === MAX_INT64 ? err('ERR increment or decrement would overflow') : NOT_INTEGER;\n      }\n+       if (current === null) return NOT_INTEGER;\n      if (current === MAX_INT64) return err('ERR increment or decrement would overflow');"
+        }
+      ]
+    },
+    {
+      "t": 80514,
+      "type": "edit",
+      "text": "Edited src/server.js",
+      "files": [
+        {
+          "path": "src/server.js",
+          "change": "edited",
+          "diff": "-     const decoder = new Decoder({ inline: true });\n    socket.on('data', (chunk) => {\n      let requests;\n      try {\n        requests = decoder.push(chunk);\n      } catch (e) {\n        if (!(e instanceof ProtocolError)) throw e;\n        socket.end(encode(err(`ERR Protocol error: ${e.message}`)));\n        return;\n      }\n+     const decoder = new Decoder({ inline: true });\n    let closing = false;\n    socket.on('data', (chunk) => {\n      if (closing) return;\n      let requests;\n      try {\n        requests = decoder.push(chunk);\n      } catch (e) {\n        if (!(e instanceof ProtocolError)) throw e;\n        closing = true;\n        socket.end(encode(err(`ERR Protocol error: ${e.message}`)));\n        return;\n      }"
+        }
+      ]
+    },
+    {
+      "t": 83567,
+      "type": "edit",
+      "text": "Edited src/server.js",
+      "files": [
+        {
+          "path": "src/server.js",
+          "change": "edited",
+          "diff": "-       const replies = [];\n      let quit = false;\n      for (const args of requests) {\n        if (!Array.isArray(args) || args.length === 0) continue;\n        if (Buffer.isBuffer(args[0]) && args[0].toString().toLowerCase() === 'quit') {\n          replies.push(encode(OK));\n          quit = true;\n          break;\n        }\n        replies.push(encode(execute(store, args)));\n      }\n      if (quit) socket.end(Buffer.concat(replies));\n+       const replies = [];\n      for (const args of requests) {\n        if (!Array.isArray(args) || args.length === 0) continue;\n        if (Buffer.isBuffer(args[0]) && args[0].toString().toLowerCase() === 'quit') {\n          replies.push(encode(OK));\n          closing = true;\n          break;\n        }\n        replies.push(encode(execute(store, args)));\n      }\n      if (closing) socket.end(Buffer.concat(replies));"
+        }
+      ]
+    },
+    {
+      "t": 87653,
+      "type": "edit",
+      "text": "Created index.js",
+      "files": [
+        {
+          "path": "index.js",
+          "change": "created",
+          "diff": "#!/usr/bin/env node\n'use strict';\n\nconst { createServer } = require('./src/server');\n\nconst port = Number(process.env.PORT) || 6379;\nconst host = process.env.HOST || '127.0.0.1';\n\nconst server = createServer();\nserver.listen(port, host, () => {\n  console.log(`mini-redis listening on ${host}:${port}`);\n});\n\nfor (const signal of ['SIGINT', 'SIGTERM']) {\n  process.on(signal, () => server.close(() => process.exit(0)));\n}\n"
+        }
+      ]
+    },
+    {
+      "t": 89977,
+      "type": "edit",
+      "text": "Rewrote package.json",
+      "files": [
+        {
+          "path": "package.json",
+          "change": "edited",
+          "diff": "{\n  \"name\": \"mini-redis\",\n  \"version\": \"1.0.0\",\n  \"description\": \"A tiny Redis-compatible server (RESP2) with no dependencies\",\n  \"main\": \"src/server.js\",\n  \"bin\": {\n    \"mini-redis\": \"index.js\"\n  },\n  \"scripts\": {\n    \"start\": \"node index.js\",\n    \"test\": \"node --test\"\n  },\n  \"engines\": {\n    \"node\": \">=18\"\n  },\n  \"keywords\": [],\n  \"author\": \"\",\n  \"license\": \"ISC\",\n  \"type\": \"commonjs\"\n}\n"
+        }
+      ]
+    },
+    {
+      "t": 102441,
+      "type": "edit",
+      "text": "Created test/helpers.js",
+      "files": [
+        {
+          "path": "test/helpers.js",
+          "change": "created",
+          "diff": "'use strict';\n\nconst net = require('node:net');\nconst { once } = require('node:events');\nconst { createServer } = require('../src/server');\nconst { Decoder, encodeCommand } = require('../src/resp');\n\n// Starts a server on a random port and returns it with its port.\nasync function startServer(options) {\n  const server = createServer(options);\n  server.listen(0, '127.0.0.1');\n  await once(server, 'listening');\n  return { server, port: server.address().port };\n}\n\n// A minimal RESP client over a real TCP socket. It keeps both the raw bytes\n// received and the decoded replies so tests can assert on either.\nclass Client {\n  static async connect(port) {\n    const socket = net.connect(port, '127.0.0.1');\n    await once(socket, 'connect');\n    return new Client(socket);\n  }\n\n  constructor(socket) {\n    this.socket = socket;\n    this.decoder = new Decoder();\n    this.raw = Buffer.alloc(0);\n    this.replies = [];\n    this.waiters = [];\n    this.closed = false;\n    socket.on('data', (chunk) => {\n      this.raw = Buffer.concat([this.raw, chunk]);\n      this.replies.push(...this.decoder.push(chunk));\n      this.flush();\n    });\n    socket.on('close', () => {\n      this.closed = true;\n      this.flush();\n    });\n  }\n\n  flush() {\n    this.waiters = this.waiters.filter((w) => !w());\n  }\n\n  // Resolves once `predicate()` is true, rejecting after `ms`.\n  until(predicate, what, ms = 2000) {\n    return new Promise((resolve, reject) => {\n      const timer = setTimeout(() => reject(new Error(`timed out waiting for ${what}`)), ms);\n      const check = () => {\n        if (!predicate()) return false;\n        clearTimeout(timer);\n        resolve();\n        return true;\n      };\n      if (!check()) this.waiters.push(check);\n    });\n  }\n\n  write(bytes) {\n    this.socket.write(bytes);\n  }\n\n  // Waits for `n` replies and removes them from the queue.\n  async read(n = 1) {\n    await this.until(() => this.replies.length >= n || this.closed, `${n} replies`);\n    if (this.replies.length < n) throw new Error(`connection closed after ${this.replies.length} replies`);\n    return this.replies.splice(0, n);\n  }\n\n  // Waits until exactly `expected` raw bytes have arrived, then clears them.\n  async readRaw(expected) {\n    await this.until(() => this.raw.length >= expected.length || this.closed, `raw ${JSON.stringify(expected)}`);\n    const got = this.raw.toString('latin1');\n    this.raw = Buffer.alloc(0);\n    this.replies = [];\n    return got;\n  }\n\n  // Sends one command as a RESP array of bulk strings and returns its reply.\n  async call(...args) {\n    this.write(encodeCommand(...args));\n    const [reply] = await this.read(1);\n    return reply;\n  }\n\n  async waitClosed() {\n    await this.until(() => this.closed, 'close');\n  }\n\n  close() {\n    this.socket.destroy();\n  }\n}\n\nconst sleep = (ms) => new Promise((r) => setTimeout(r, ms));\n\n// Bulk replies arrive as Buffers; this makes assertions read naturally.\nconst str = (v) => (Buffer.isBuffer(v) ? v.toString() : Array.isArray(v) ? v.map(str) …"
+        }
+      ]
+    },
+    {
+      "t": 107321,
+      "type": "edit",
+      "text": "Edited package.json",
+      "files": [
+        {
+          "path": "package.json",
+          "change": "edited",
+          "diff": "-     \"test\": \"node --test\"\n  },\n  \"engines\": {\n    \"node\": \">=18\"\n+     \"test\": \"node --test \\\"test/**/*.test.js\\\"\"\n  },\n  \"engines\": {\n    \"node\": \">=22\""
+        }
+      ]
+    },
+    {
+      "t": 146272,
+      "type": "edit",
+      "text": "Created test/server.test.js",
+      "files": [
+        {
+          "path": "test/server.test.js",
+          "change": "created",
+          "diff": "'use strict';\n\nconst { describe, it, before, after, beforeEach, afterEach } = require('node:test');\nconst assert = require('node:assert/strict');\nconst { ReplyError, encodeCommand } = require('../src/resp');\nconst { startServer, Client, sleep, str } = require('./helpers');\n\n// Server with a controllable clock, so expiry can be tested deterministically.\nlet clock = 1_000_000;\nlet server;\nlet port;\nlet client;\n\nbefore(async () => {\n  ({ server, port } = await startServer({ now: () => clock, sweepInterval: 0 }));\n});\n\nafter(() => new Promise((resolve) => server.close(resolve)));\n\nbeforeEach(async () => {\n  server.store.data.clear();\n  client = await Client.connect(port);\n});\n\nafterEach(() => client.close());\n\nconst assertError = (reply, pattern) => {\n  assert.ok(reply instanceof ReplyError, `expected error reply, got ${JSON.stringify(str(reply))}`);\n  assert.match(reply.message, pattern);\n};\n\ndescribe('wire format', () => {\n  it('answers PING with a simple string', async () => {\n    client.write('*1\\r\\n$4\\r\\nPING\\r\\n');\n    assert.equal(await client.readRaw('+PONG\\r\\n'), '+PONG\\r\\n');\n  });\n\n  it('encodes bulk, null, integer and array replies exactly', async () => {\n    client.write(\n      encodeCommand('SET', 'k', 'hello') +\n        encodeCommand('GET', 'k') +\n        encodeCommand('GET', 'missing') +\n        encodeCommand('INCR', 'n') +\n        encodeCommand('KEYS', 'k'),\n    );\n    const expected = '+OK\\r\\n$5\\r\\nhello\\r\\n$-1\\r\\n:1\\r\\n*1\\r\\n$1\\r\\nk\\r\\n';\n    assert.equal(await client.readRaw(expected), expected);\n  });\n\n  it('accepts inline commands', async () => {\n    client.write('PING\\r\\nECHO hi\\r\\n');\n    assert.deepEqual(str(await client.read(2)), ['PONG', 'hi']);\n  });\n\n  it('is binary safe for keys and values', async () => {\n    const value = Buffer.from([0, 13, 10, 255, 36, 42]);\n    const key = Buffer.from('k\\r\\n\\0');\n    assert.equal(await client.call('SET', key, value), 'OK');\n    assert.deepEqual(await client.call('GET', key), value);\n  });\n\n  it('handles a command split across many TCP writes', async () => {\n    const bytes = encodeCommand('ECHO', 'split-up');\n    for (const byte of bytes) {\n      client.write(Buffer.from([byte]));\n      await sleep(1);\n    }\n    assert.deepEqual(str(await client.read(1)), ['split-up']);\n  });\n\n  it('replies with a protocol error and closes on malformed input', async () => {\n    client.write('*1\\r\\n$abc\\r\\n');\n    const [reply] = await client.read(1);\n    assertError(reply, /^ERR Protocol error/);\n    await client.waitClosed();\n  });\n\n  it('closes the connection after QUIT', async () => {\n    assert.equal(await client.call('QUIT'), 'OK');\n    await client.waitClosed();\n  });\n});\n\ndescribe('pipelining', () => {\n  it('answers pipelined commands in order from a single write', async () => {\n    client.write(\n      [\n        encodeCommand('PING'),\n        encodeCommand('SET', 'a', '1'),\n        encodeCommand('INCR', 'a'),\n        encodeCommand('INCR', 'a'),\n        encodeCommand('GET', 'a'),\n        encode…"
+        }
+      ]
+    },
+    {
+      "t": 156272,
+      "type": "test",
+      "text": "Run the test suite",
+      "input": {
+        "command": "npm test 2>&1 | tail -20"
+      },
+      "output": "ℹ tests 30\nℹ suites 5\nℹ pass 29\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 1497.2\n\n✖ failing tests:\n\ntest at test/server.test.js:88:3\n✖ SET NX and XX (2.104ms)\n  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n\n  null !== 'OK'\n      at TestContext.<anonymous> (/Users/dev/mini-redis/test/server.test.js:92:12)\n      at async Test.run (node:internal/test_runner/test:935:9)",
+      "ok": false
+    },
+    {
+      "t": 186272,
+      "type": "test",
+      "text": "Run the test suite again",
+      "input": {
+        "command": "npm test 2>&1 | tail -20"
+      },
+      "output": "ℹ tests 30\nℹ suites 5\nℹ pass 29\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 1502.9\n\n✖ failing tests:\n\ntest at test/server.test.js:131:3\n✖ EXPIRE and TTL (2.104ms)\n  TypeError: Cannot read properties of undefined (reading 'toString')\n      at TestContext.<anonymous> (/Users/dev/mini-redis/test/server.test.js:135:12)\n      at async Test.run (node:internal/test_runner/test:935:9)",
+      "ok": false
+    },
+    {
+      "t": 221272,
+      "type": "test",
+      "text": "Run the test suite after the change",
+      "input": {
+        "command": "npm test 2>&1 | tail -20"
+      },
+      "output": "ℹ tests 30\nℹ suites 5\nℹ pass 29\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 1488.1\n\n✖ failing tests:\n\ntest at test/server.test.js:54:3\n✖ pipelining (2.104ms)\n  Error: connect ECONNREFUSED 127.0.0.1:6380\n      at TestContext.<anonymous> (/Users/dev/mini-redis/test/server.test.js:58:12)\n      at async Test.run (node:internal/test_runner/test:935:9)",
+      "ok": false
+    }
+  ],
+  "learnedFrom": [],
+  "live": true,
+  "markdown": "https://api.newtv.dev/v1/runs/rab71a1cebdacc8af23b5/trajectory.md"
+}

@@ -101,3 +101,40 @@ stays open. Seen so far:
 - **`/v1/runs`** has no comment counts, so finding runs with comments takes one call per run.
 - **Rate limits.** No rate-limit headers were returned.
 - **Proxy note.** In the cloud container, Node's `fetch` needs `NODE_USE_ENV_PROXY=1`.
+
+## Stuck rules
+
+Implemented in `src/detector.js`; thresholds live in its `CONFIG` object.
+
+**Input:** a run's steps, in either form: trajectory steps (`t, type, text, input, output, ok, files`)
+or live-stream steps (which add `index, title, tool`). Steps are ordered by `index`, then `t`.
+Optional: `quietSeconds` from the live list.
+
+**Output:** `{ stuck, rule, reason, errorText }`. When nothing fires:
+`{ stuck: false, rule: null, reason: null, errorText: null }`.
+
+**Error signature.** From a failed step's `output`, take the first line matching
+`/error|Error|ERR_|E[A-Z]{3,}|failed|FAIL/` (that line, trimmed, is `errorText`). Then replace
+timestamps, paths, hex and numbers with placeholders and collapse spaces, so the same error always
+gives the same signature. No matching line means no signature.
+
+**Rules**, checked in this order; the first that fires wins:
+1. `retry_loop`: the last 3 `command`/`test` steps all have `ok: false` and share one error signature.
+2. `test_loop`: the last 3 `type: "test"` steps all have `ok: false` and the same `input.command`.
+3. `thrash`: one `files[].path` appears in 4+ edits with `change: "edited"` since the last
+   `type: "test"` step with `ok: true` (creating a file doesn't count).
+4. `silent_after_failure`: the latest step has `ok: false` and `quietSeconds > 300`.
+5. Otherwise `stuck: false`.
+
+**Fixtures.** No real failing run exists yet, so the stuck and recovering cases are built by
+`scripts/make-synthetic-fixtures.js` from the real Redis trajectory with failing steps injected.
+They are named `test/fixtures/synthetic-*.json` and carry a top-level `_synthetic` description.
+`test/fixtures/trajectory.json` stays untouched as the healthy case.
+
+**Known limitations of the error-line pattern** (kept as specified for now):
+- Node's crash output prints `throw er; // Unhandled 'error' event` before the real error, so
+  every unhandled `'error'` event (EADDRINUSE, ECONNREFUSED, …) gets the same signature and
+  `errorText`. A test pins this.
+- Passing test names that contain "error" (e.g. `✔ keeps going after an error …`) match too, so
+  a test run's output can yield a passing line as its error.
+- Live-stream `note` steps carry `index` and `title` but no `tool`.

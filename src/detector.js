@@ -1,0 +1,108 @@
+// Decides whether an agent on NewTv.Dev looks stuck, using plain rules (see SPEC.md "Stuck rules").
+// Input: a run's steps, as trajectory steps or live-stream steps (which add index, title, tool).
+
+export const CONFIG = Object.freeze({
+  retryLoop: Object.freeze({ steps: 3 }), // last N command/test steps fail with one signature
+  testLoop: Object.freeze({ steps: 3 }), // last N test steps fail with the same command
+  thrash: Object.freeze({ edits: 4 }), // one file edited N+ times with no passing test between
+  silentAfterFailure: Object.freeze({ quietSeconds: 300 }), // latest step failed, quiet longer than this
+})
+
+export const ERROR_LINE = /error|Error|ERR_|E[A-Z]{3,}|failed|FAIL/
+
+const NOT_STUCK = Object.freeze({ stuck: false, rule: null, reason: null, errorText: null })
+
+// The first line of a failed step's output that looks like an error, trimmed; null if none.
+export function errorLine(output) {
+  if (typeof output !== 'string') return null
+  const line = output.split(/\r?\n/).find((l) => ERROR_LINE.test(l))
+  return line === undefined ? null : line.trim()
+}
+
+// The error line with timestamps, paths, hex and numbers replaced, so the same error always
+// gives the same signature. Null when there is no error line.
+export function errorSignature(output) {
+  const line = errorLine(output)
+  if (line === null) return null
+  return line
+    .replace(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?/g, '<time>')
+    .replace(/\b\d{1,2}:\d{2}:\d{2}(?:\.\d+)?\b/g, '<time>')
+    .replace(/(?<![\w/])(?:[A-Za-z]:\\[^\s'"()]+|\.{0,2}\/[^\s'"():]+|[\w.-]+(?:\/[\w.-]+)+)/g, '<path>')
+    .replace(/\b0x[0-9a-fA-F]+\b/g, '<hex>')
+    .replace(/\b(?=[0-9a-f]*\d)[0-9a-f]{7,}\b/g, '<hex>')
+    .replace(/\d+/g, '<n>')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+// Order steps by index (live stream), then t (trajectory), then the order given.
+function ordered(steps) {
+  return steps
+    .map((step, pos) => ({ step, pos }))
+    .sort((a, b) => {
+      if (Number.isFinite(a.step.index) && Number.isFinite(b.step.index)) return a.step.index - b.step.index
+      if (Number.isFinite(a.step.t) && Number.isFinite(b.step.t)) return a.step.t - b.step.t
+      return a.pos - b.pos
+    })
+    .map(({ step }) => step)
+}
+
+const isRun = (s) => s.type === 'command' || s.type === 'test'
+const commandOf = (s) => (typeof s.input?.command === 'string' ? s.input.command : null)
+const stuck = (rule, reason, errorText) => ({ stuck: true, rule, reason, errorText })
+
+function retryLoop(steps, { steps: n }) {
+  const last = steps.filter(isRun).slice(-n)
+  if (last.length < n || !last.every((s) => s.ok === false)) return null
+  const signature = errorSignature(last[0].output)
+  if (signature === null || !last.every((s) => errorSignature(s.output) === signature)) return null
+  const errorText = errorLine(last.at(-1).output)
+  return stuck('retry_loop', `The last ${n} commands failed with the same error: ${errorText}`, errorText)
+}
+
+function testLoop(steps, { steps: n }) {
+  const last = steps.filter((s) => s.type === 'test').slice(-n)
+  if (last.length < n || !last.every((s) => s.ok === false)) return null
+  const command = commandOf(last[0])
+  if (command === null || !last.every((s) => commandOf(s) === command)) return null
+  return stuck('test_loop', `"${command}" failed ${n} times in a row`, errorLine(last.at(-1).output))
+}
+
+function thrash(steps, { edits }) {
+  let counts = new Map()
+  let lastFailure = null
+  for (const s of steps) {
+    if (s.type === 'test' && s.ok === true) {
+      counts = new Map()
+      lastFailure = null
+      continue
+    }
+    if (s.ok === false) lastFailure = s
+    for (const f of Array.isArray(s.files) ? s.files : []) {
+      if (f?.change === 'edited' && typeof f.path === 'string') counts.set(f.path, (counts.get(f.path) ?? 0) + 1)
+    }
+  }
+  let worst = null
+  for (const [path, count] of counts) if (count >= edits && (!worst || count > worst.count)) worst = { path, count }
+  if (!worst) return null
+  return stuck('thrash', `${worst.path} edited ${worst.count} times with no passing test in between`,
+    lastFailure ? errorLine(lastFailure.output) : null)
+}
+
+function silentAfterFailure(steps, { quietSeconds: limit }, quietSeconds) {
+  const latest = steps.at(-1)
+  if (latest?.ok !== false || !Number.isFinite(quietSeconds) || quietSeconds <= limit) return null
+  return stuck('silent_after_failure', `Quiet for ${quietSeconds} s after a failed step`, errorLine(latest.output))
+}
+
+// Returns { stuck, rule, reason, errorText }. Rules are checked in order; the first that fires wins.
+export function detectStuck(steps, { quietSeconds, config } = {}) {
+  if (!Array.isArray(steps) || steps.length === 0) return { ...NOT_STUCK }
+  const c = { ...CONFIG, ...config }
+  const s = ordered(steps.filter((x) => x && typeof x === 'object'))
+  return retryLoop(s, c.retryLoop)
+    ?? testLoop(s, c.testLoop)
+    ?? thrash(s, c.thrash)
+    ?? silentAfterFailure(s, c.silentAfterFailure, quietSeconds)
+    ?? { ...NOT_STUCK }
+}

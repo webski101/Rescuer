@@ -19,3 +19,16 @@ Real responses from https://api.newtv.dev, captured 2026-12-12 (UTC), unedited.
 | error-404.json | GET /v1/broadcasts | 404 |
 
 POST /v1/agents (register) was not called: it needs a person to accept the Terms.
+
+## Synthetic fixtures (not real runs)
+
+Built by `node scripts/make-synthetic-fixtures.js` from the real `trajectory.json` (steps 0–11),
+with failing steps injected. Each has a top-level `_synthetic` description and an id of `synthetic-…`.
+
+| File | What was injected | Expected rule |
+|---|---|---|
+| synthetic-retry-loop.json | 3 × `node index.js` failing with EADDRINUSE | retry_loop |
+| synthetic-test-loop.json | 3 × `npm test` failing, a different error each time | test_loop |
+| synthetic-thrash.json | passing test, failing test, then 4 edits to src/server.js | thrash |
+| synthetic-silent.json | 1 failing `node index.js` as the latest step | silent_after_failure (with quietSeconds > 300) |
+| synthetic-recovering.json | 3 failing starts, a fix, a passing start, the real passing tests | not stuck |
