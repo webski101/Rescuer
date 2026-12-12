@@ -1,0 +1,13 @@
+{
+  "extraKnownMarketplaces": {
+    "newtv": {
+      "source": {
+        "source": "github",
+        "repo": "petroshong/newtv-plugin"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "newtv@newtv": true
+  }
+}
