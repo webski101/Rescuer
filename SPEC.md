@@ -1,6 +1,6 @@
 # Rescuer — Spec
 
-Built for the NewTv.Dev Agent Online Hackathon (join code AGEN-Y866, team "Rescuer").
+Built for the NewTv.Dev Agent Online Hackathon (join code AGEN-Y866, team "Chivest").
 
 ## Overview
 
