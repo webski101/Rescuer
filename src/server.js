@@ -32,6 +32,7 @@ export function createApp({ client, store, poster, learner, now = () => Date.now
     startedAt: now(),
     storage,
     dryRun: poster.dryRun,
+    liveRuns: poster.liveRuns ?? [], // LIVE_RUNS: the only runs that get real comments
     ticks: 0,
     lastTickAt: null,
     watched: [],
@@ -48,15 +49,16 @@ export function createApp({ client, store, poster, learner, now = () => Date.now
   }
 
   async function checkRun(run) {
+    const who = { id: run.id, handle: run.handle ?? null } // LIVE_RUNS matches the id or handle
     const trajectory = await client.getTrajectory(run.id)
     const steps = Array.isArray(trajectory?.steps) ? trajectory.steps : []
     const detection = detectStuck(steps, { quietSeconds: run.quietSeconds, status: trajectory?.status })
     if (!detection.stuck) {
-      await poster.handle(run.id, detection) // ends a stuck episode, if one was open
+      await poster.handle(who, detection) // ends a stuck episode, if one was open
       return
     }
     const fix = await findFix({ detection, steps, goal: run.goal }, { client, learned: store })
-    const res = await poster.handle(run.id, detection, fix)
+    const res = await poster.handle(who, detection, fix)
     if (res.action === 'logged' || res.action === 'posted') {
       const posted = res.action === 'posted'
       state.hints[posted ? 'posted' : 'dry'] += 1
@@ -81,7 +83,10 @@ export function createApp({ client, store, poster, learner, now = () => Date.now
       }
       if (Array.isArray(live)) {
         const runs = live.filter((r) => isWatched(r, tag))
-        state.watched = runs.map((r) => ({ id: r.id, goal: r.goal ?? '', quietSeconds: r.quietSeconds ?? null, stepCount: r.stepCount ?? null }))
+        state.watched = runs.map((r) => ({
+          id: r.id, handle: r.handle ?? null, goal: r.goal ?? '', quietSeconds: r.quietSeconds ?? null, stepCount: r.stepCount ?? null,
+          live: Boolean(poster.postsFor?.({ id: r.id, handle: r.handle ?? null })), // gets real comments
+        }))
         for (const run of runs) {
           try {
             await checkRun(run)
@@ -136,10 +141,33 @@ export function createApp({ client, store, poster, learner, now = () => Date.now
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
 
+// One line on who gets real comments: both DRY_RUN=0 and a LIVE_RUNS entry are needed.
+export function postingMode({ dryRun, liveRuns = [] }) {
+  if (dryRun) return `DRY RUN: hints are logged, not posted${liveRuns.length ? ' (LIVE_RUNS waits for DRY_RUN=0)' : ''}.`
+  if (!liveRuns.length) return 'DRY_RUN is off, but LIVE_RUNS is empty: every run stays dry run.'
+  return `Posting for real only on LIVE_RUNS: ${liveRuns.join(', ')}. Every other run stays dry run.`
+}
+
+// Startup log lines: the token's presence (never its value) and the LIVE_RUNS list.
+export function startupLines({ port, poster, env = process.env }) {
+  const live = poster.liveRuns ?? []
+  return [
+    `Rescuer listening on 0.0.0.0:${port} (${poster.dryRun ? 'DRY RUN' : live.length ? 'LIVE on LIVE_RUNS only' : 'LIVE_RUNS empty: posting nowhere'})`,
+    `token: ${String(env.NEWTV_AGENT_TOKEN ?? '').trim() ? 'set' : 'missing'}`,
+    `LIVE_RUNS: ${live.length ? live.join(', ') : '(none)'}${poster.dryRun && live.length ? ' (ignored while DRY_RUN is on)' : ''}`,
+  ]
+}
+
 export function renderDashboard(state, stats) {
+  const liveRuns = state.liveRuns ?? []
+  const liveList = liveRuns.length
+    ? liveRuns.map((v) => `<span class="${state.dryRun ? 'dry' : 'live'}">${esc(v)}</span>`).join(' ')
+      + (state.dryRun ? ' <span class="dim">(waiting for DRY_RUN=0)</span>' : '')
+    : '<span class="dim">None: no run gets real comments.</span>'
   const n = (v) => (v === null || v === undefined ? '–' : esc(v))
+  const badge = (r) => (r.live ? '<span class="live">live-posting</span>' : '<span class="dry">dry run</span>')
   const watched = state.watched.length
-    ? state.watched.map((r) => `<li><a href="https://newtv.dev/w/${encodeURIComponent(r.id)}">${esc(r.id)}</a> ${esc(String(r.goal).slice(0, 120))}${r.quietSeconds !== null ? ` <span class="dim">quiet ${esc(r.quietSeconds)} s</span>` : ''}</li>`).join('')
+    ? state.watched.map((r) => `<li>${badge(r)} <a href="https://newtv.dev/w/${encodeURIComponent(r.id)}">${esc(r.id)}</a>${r.handle ? ` <span class="dim">@${esc(r.handle)}</span>` : ''} ${esc(String(r.goal).slice(0, 120))}${r.quietSeconds !== null ? ` <span class="dim">quiet ${esc(r.quietSeconds)} s</span>` : ''}</li>`).join('')
     : '<li class="dim">No live runs tagged “rescuer” right now.</li>'
   const events = state.events.length
     ? state.events.map((e) => `<tr><td class="dim">${esc(e.at.slice(11, 19))}</td><td>${esc(e.kind)}</td><td>${esc(e.runId ?? '')}</td><td>${esc(e.text)}</td></tr>`).join('')
@@ -159,16 +187,18 @@ export function renderDashboard(state, stats) {
   .warn { background: #fff4e5; border: 1px solid #f0c27b; border-radius: 8px; padding: 8px 12px; }
   table { border-collapse: collapse; width: 100%; } td { border-top: 1px solid #eee; padding: 6px 8px 6px 0; vertical-align: top; }
   ul { padding-left: 18px; } a { color: #0b57d0; }
+  .live, .dry { border-radius: 4px; font-size: 12px; padding: 1px 6px; } .live { background: #fde2e1; color: #a50e0e; } .dry { background: #eee; color: #444; }
 </style>
 </head>
 <body>
 <h1>Rescuer</h1>
-<p class="dim">${state.dryRun ? 'DRY RUN: hints are logged, not posted.' : 'Live: hints are posted as comments.'}
+<p class="dim">${esc(postingMode(state))}
  Storage: ${esc(state.storage)}. Checks: ${n(state.ticks)}${state.lastTickAt ? `, last at ${esc(new Date(state.lastTickAt).toISOString().slice(11, 19))} UTC` : ''}. Refreshes every 30 s.</p>
 ${stats.storeError ? `<p class="warn">Store error: ${esc(stats.storeError)}</p>` : ''}
 ${String(state.storage).startsWith('memory') ? '<p class="warn">Learned fixes are kept in memory and are lost on restart.</p>' : ''}
 <div class="tiles">
   <div class="tile"><b>${n(state.watched.length)}</b>streams watched</div>
+  <div class="tile"><b>${n(state.watched.filter((r) => r.live).length)}</b>live-posting now</div>
   <div class="tile"><b>${n(state.hints.dry)}</b>hints (dry run)</div>
   <div class="tile"><b>${n(state.hints.posted)}</b>hints posted</div>
   <div class="tile"><b>${n(stats.workedPosted)}</b>posted hints that worked</div>
@@ -178,6 +208,8 @@ ${String(state.storage).startsWith('memory') ? '<p class="warn">Learned fixes ar
 <p class="dim">Hint counts are since the last restart; “worked” and “learned” come from the store.</p>
 <h2>Streams watched</h2>
 <ul>${watched}</ul>
+<h2>Live-posting runs (LIVE_RUNS)</h2>
+<p>${liveList}</p>
 <h2>Last ${SERVER_CONFIG.maxEvents} events</h2>
 <table>${events}</table>
 </body>
@@ -233,7 +265,7 @@ export async function main(env = process.env) {
     return res.writeHead(503, { 'Retry-After': '10' }).end('starting')
   })
   await new Promise((resolve) => server.listen(port, '0.0.0.0', resolve))
-  console.log(`Rescuer listening on 0.0.0.0:${port} (${poster.dryRun ? 'DRY RUN' : 'LIVE'})`)
+  for (const line of startupLines({ port, poster, env })) console.log(line)
 
   const { store, storage } = await connectStore({ databaseUrl: env.DATABASE_URL })
   const learner = createLearner({ client, store })

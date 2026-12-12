@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import http from 'node:http'
-import { createApp, createHandler, renderDashboard, isWatched, connectStore, SERVER_CONFIG } from '../src/server.js'
+import { createApp, createHandler, renderDashboard, isWatched, connectStore, postingMode, startupLines, SERVER_CONFIG } from '../src/server.js'
 import { createPoster } from '../src/poster.js'
 import { createLearner } from '../src/learner.js'
 import { createMemoryStore } from '../src/store.js'
@@ -37,11 +37,11 @@ function fakeNewTv() {
   return f
 }
 
-function setup({ store = createMemoryStore() } = {}) {
+function setup({ store = createMemoryStore(), dryRun = true, liveRuns = [] } = {}) {
   const client = fakeNewTv()
   const logs = []
   const log = (m) => logs.push(m)
-  const poster = createPoster({ client, dryRun: true, log })
+  const poster = createPoster({ client, dryRun, liveRuns, log })
   const learner = createLearner({ client, store })
   const app = createApp({ client, store, poster, learner, log })
   return { app, client, store, logs, learner }
@@ -224,4 +224,70 @@ test('connectStore: falls back to memory when the database never comes up', asyn
   const res = await connectStore({ databaseUrl: 'postgres://x', tries: 3, waitMs: 0, log: () => {}, createPg, sleep: async () => {} })
   assert.equal(res.store.kind, 'memory')
   assert.match(res.storage, /unreachable/)
+})
+
+test('LIVE_RUNS: with DRY_RUN off, a stuck run not on the list never reaches postComment', async () => {
+  const { app, client, logs } = setup({ dryRun: false, liveRuns: ['live-one'] })
+  client.live = [item('live-one', ['rescuer']), item('other', ['rescuer'])]
+  client.runs = { 'live-one': { run: recovering, shown: 15 }, other: { run: recovering, shown: 15 } }
+  await app.tick()
+  assert.deepEqual(client.posted.map((p) => p.id), ['live-one'], 'only the listed run gets a real comment')
+  assert.deepEqual(app.state.hints, { dry: 1, posted: 1, failed: 0 })
+  assert.ok(logs.some((l) => l.startsWith('[DRY_RUN] would comment on other as Rescuer (not in LIVE_RUNS):')))
+  assert.deepEqual(app.state.watched.map((r) => [r.id, r.live]), [['live-one', true], ['other', false]])
+})
+
+test('LIVE_RUNS: a run on the list by its registered handle gets the real comment', async () => {
+  const { app, client } = setup({ dryRun: false, liveRuns: ['@demo-agent'] })
+  client.live = [item('r-demo', ['rescuer'], { handle: 'demo-agent' }), item('r-name', ['rescuer'], { handle: null, agent: { name: 'demo-agent' } })]
+  client.runs = { 'r-demo': { run: recovering, shown: 15 }, 'r-name': { run: recovering, shown: 15 } }
+  await app.tick()
+  assert.deepEqual(client.posted.map((p) => p.id), ['r-demo'], 'a typed agent name does not count')
+})
+
+test('LIVE_RUNS: the dashboard shows which runs are live-posting', async () => {
+  const { app, client } = setup({ dryRun: false, liveRuns: ['live-one'] })
+  client.live = [item('live-one', ['rescuer']), item('other', ['rescuer'])]
+  client.runs = { 'live-one': { run: healthy }, other: { run: healthy } }
+  await app.tick()
+  const html = renderDashboard(app.state, await app.stats())
+  assert.match(html, /<span class="live">live-posting<\/span> <a href="https:\/\/newtv.dev\/w\/live-one">/)
+  assert.match(html, /<span class="dry">dry run<\/span> <a href="https:\/\/newtv.dev\/w\/other">/)
+  assert.match(html, /<b>1<\/b>live-posting now/)
+  assert.match(html, /Posting for real only on LIVE_RUNS: live-one\. Every other run stays dry run\./)
+  assert.match(html, /Live-posting runs \(LIVE_RUNS\)<\/h2>\n<p><span class="live">live-one<\/span><\/p>/)
+})
+
+test('LIVE_RUNS: the dashboard says so when nothing is live-posting', async () => {
+  const { app } = setup()
+  const html = renderDashboard(app.state, await app.stats())
+  assert.match(html, /DRY RUN: hints are logged, not posted\./)
+  assert.match(html, /None: no run gets real comments\./)
+  assert.match(html, /<b>0<\/b>live-posting now/)
+})
+
+test('postingMode: both DRY_RUN=0 and a LIVE_RUNS entry are needed', () => {
+  assert.equal(postingMode({ dryRun: true, liveRuns: [] }), 'DRY RUN: hints are logged, not posted.')
+  assert.equal(postingMode({ dryRun: true, liveRuns: ['r1'] }), 'DRY RUN: hints are logged, not posted (LIVE_RUNS waits for DRY_RUN=0).')
+  assert.equal(postingMode({ dryRun: false, liveRuns: [] }), 'DRY_RUN is off, but LIVE_RUNS is empty: every run stays dry run.')
+  assert.equal(postingMode({ dryRun: false, liveRuns: ['r1', 'demo'] }), 'Posting for real only on LIVE_RUNS: r1, demo. Every other run stays dry run.')
+})
+
+test('startupLines: says whether the token is set, never its value, and lists LIVE_RUNS', () => {
+  const fakeToken = 'ntv_FAKE_test_value_123'
+  const poster = createPoster({ client: fakeNewTv(), dryRun: true, liveRuns: ['r1', '@Demo'], log: () => {} })
+  const lines = startupLines({ port: 10000, poster, env: { NEWTV_AGENT_TOKEN: fakeToken } })
+  assert.deepEqual(lines, [
+    'Rescuer listening on 0.0.0.0:10000 (DRY RUN)',
+    'token: set',
+    'LIVE_RUNS: r1, demo (ignored while DRY_RUN is on)',
+  ])
+  assert.ok(!lines.join('\n').includes(fakeToken))
+  assert.equal(startupLines({ port: 1, poster, env: {} })[1], 'token: missing')
+  assert.equal(startupLines({ port: 1, poster, env: { NEWTV_AGENT_TOKEN: '  ' } })[1], 'token: missing')
+  const none = createPoster({ client: fakeNewTv(), dryRun: false, liveRuns: [], log: () => {} })
+  assert.deepEqual(startupLines({ port: 1, poster: none, env: {} }).slice(0, 1).concat(startupLines({ port: 1, poster: none, env: {} })[2]),
+    ['Rescuer listening on 0.0.0.0:1 (LIVE_RUNS empty: posting nowhere)', 'LIVE_RUNS: (none)'])
+  const live = createPoster({ client: fakeNewTv(), dryRun: false, liveRuns: ['r1'], log: () => {} })
+  assert.equal(startupLines({ port: 1, poster: live, env: {} })[0], 'Rescuer listening on 0.0.0.0:1 (LIVE on LIVE_RUNS only)')
 })

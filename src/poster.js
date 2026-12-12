@@ -1,5 +1,7 @@
 // Posts at most one comment per stuck episode, with a per-run cooldown (see SPEC.md "Fixes and posting").
 // DRY_RUN is ON by default: it logs the comment instead of posting it.
+// LIVE_RUNS is a second lock: with DRY_RUN off, it posts for real only on the runs listed there
+// (run ids or registered handles). Every other run stays dry run. An empty list means no run.
 
 export const COOLDOWN_MS = 15 * 60 * 1000
 export const AUTHOR = 'Rescuer'
@@ -25,16 +27,34 @@ export function formatComment(fix, detection) {
   return `${clipped}${related}\n${SIGNATURE}`
 }
 
-export function createPoster({ client, dryRun = dryRunFromEnv(), cooldownMs = COOLDOWN_MS, now = () => Date.now(), log = console.log } = {}) {
+const norm = (v) => String(v ?? '').trim().replace(/^@/, '').toLowerCase()
+
+// LIVE_RUNS: comma-separated run ids or agent handles. Trimmed, a leading @ dropped, any case.
+export function liveRunsFromEnv(env = process.env) {
+  return [...new Set(String(env.LIVE_RUNS ?? '').split(',').map(norm).filter(Boolean))]
+}
+
+// Whether a run is on the list: by its id or its registered handle (never its typed agent name).
+export function onLiveList(liveRuns, run) {
+  const r = typeof run === 'string' ? { id: run } : run ?? {}
+  return [r.id, r.handle].map(norm).some((v) => v && liveRuns.includes(v))
+}
+
+export function createPoster({ client, dryRun = dryRunFromEnv(), liveRuns = liveRunsFromEnv(), cooldownMs = COOLDOWN_MS, now = () => Date.now(), log = console.log } = {}) {
   if (!dryRun && typeof client?.postComment !== 'function') throw new Error('Posting for real needs a client with postComment')
+  liveRuns = [...new Set(liveRuns.map(norm).filter(Boolean))]
   const runs = new Map() // runId → { inEpisode, commented, lastPostAt }
+  const postsFor = (run) => !dryRun && onLiveList(liveRuns, run)
 
   return {
     dryRun,
+    liveRuns,
+    postsFor, // whether a run ({ id, handle } or an id) gets real comments
 
-    // Call on every check of a run. Returns { action, reason?, text? };
+    // Call on every check of a run (an id, or { id, handle }). Returns { action, reason?, text? };
     // action: 'none' (not stuck), 'skipped', 'logged' (dry run), 'posted' or 'failed'.
-    async handle(runId, detection, fix) {
+    async handle(run, detection, fix) {
+      const runId = typeof run === 'string' ? run : run?.id
       const s = runs.get(runId) ?? { inEpisode: false, commented: false, lastPostAt: null }
       runs.set(runId, s)
 
@@ -51,8 +71,10 @@ export function createPoster({ client, dryRun = dryRunFromEnv(), cooldownMs = CO
       if (s.lastPostAt !== null && now() - s.lastPostAt < cooldownMs) return { action: 'skipped', reason: 'cooldown' }
 
       const text = formatComment(fix, detection)
-      if (dryRun) {
-        log(`[DRY_RUN] would comment on ${runId} as ${AUTHOR}:\n${text}`)
+      const real = postsFor(run)
+      if (!real) {
+        const why = dryRun ? '' : ' (not in LIVE_RUNS)'
+        log(`[DRY_RUN] would comment on ${runId} as ${AUTHOR}${why}:\n${text}`)
       } else {
         try {
           await client.postComment(runId, { name: AUTHOR, text })
@@ -62,7 +84,7 @@ export function createPoster({ client, dryRun = dryRunFromEnv(), cooldownMs = CO
       }
       s.commented = true
       s.lastPostAt = now()
-      return { action: dryRun ? 'logged' : 'posted', text }
+      return { action: real ? 'posted' : 'logged', text }
     },
   }
 }

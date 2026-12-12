@@ -240,6 +240,11 @@ count. On API errors, or with nothing strong, the pattern fix is sent alone. Err
 ### `src/poster.js`: commenting
 - **DRY_RUN is ON by default.** It logs `[DRY_RUN] would comment on <run> as Rescuer: …` and
   never calls the API. Only `DRY_RUN=0|false|off|no` turns it off.
+- **LIVE_RUNS is a second lock.** Comma-separated run ids or registered agent handles (trimmed, a
+  leading `@` dropped, any case). A comment is posted for real only when DRY_RUN is off **and** the
+  run's id or `handle` is on the list; every other run is logged as
+  `[DRY_RUN] would comment on <run> as Rescuer (not in LIVE_RUNS): …`. Empty means no run. The
+  typed `agent.name` never counts, since anyone can type any name.
 - **One comment per stuck episode.** An episode starts when a run turns stuck and ends when a check
   says it isn't.
 - **15-minute cooldown per run**, across episodes. A comment skipped for cooldown is still sent
@@ -295,6 +300,9 @@ fixes learned (distinct error signature + fix, from the store), last 10 events; 
 database may still be starting), then falls back to memory and says so on the dashboard.
 `NEWTV_AGENT_TOKEN` (optional) is sent as `X-Agent-Token` on comment posts only; it and
 `DATABASE_URL` are never logged.
+Startup logs three lines: `Rescuer listening on 0.0.0.0:<port> (<mode>)`, `token: set|missing`
+(never the value) and `LIVE_RUNS: <list>|(none)`. The dashboard marks each watched run
+`live-posting` or `dry run`, counts runs live-posting now, and lists LIVE_RUNS.
 
 ## Deploy (Render Blueprint)
 

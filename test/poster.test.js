@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createPoster, dryRunFromEnv, formatComment, COOLDOWN_MS, SIGNATURE, MAX_COMMENT } from '../src/poster.js'
+import { createPoster, dryRunFromEnv, liveRunsFromEnv, onLiveList, formatComment, COOLDOWN_MS, SIGNATURE, MAX_COMMENT } from '../src/poster.js'
 
 const STUCK = { stuck: true, rule: 'retry_loop', reason: 'The last 3 commands failed with the same error', errorText: 'Error: listen EADDRINUSE' }
 const NOT_STUCK = { stuck: false, rule: null, reason: null, errorText: null }
@@ -8,7 +8,7 @@ const FIX = { source: 'catalog-error', id: 'port-in-use', hint: 'Another process
 const MIN = 60 * 1000
 
 // A client that must never be called in dry-run tests, and a clock we control.
-function setup({ dryRun = true, failFirst = false } = {}) {
+function setup({ dryRun = true, failFirst = false, liveRuns = [] } = {}) {
   const posts = []
   const logs = []
   let fail = failFirst
@@ -19,7 +19,7 @@ function setup({ dryRun = true, failFirst = false } = {}) {
     },
   }
   const clock = { t: 1_000_000 }
-  const poster = createPoster({ client, dryRun, now: () => clock.t, log: (m) => logs.push(m) })
+  const poster = createPoster({ client, dryRun, liveRuns, now: () => clock.t, log: (m) => logs.push(m) })
   return { poster, posts, logs, clock }
 }
 
@@ -99,7 +99,7 @@ test('cooldown is per run', async () => {
 })
 
 test('posting for real (fake client): name Rescuer, signed text', async () => {
-  const { poster, posts, logs } = setup({ dryRun: false })
+  const { poster, posts, logs } = setup({ dryRun: false, liveRuns: ['r1'] })
   const res = await poster.handle('r1', STUCK, FIX)
   assert.equal(res.action, 'posted')
   assert.equal(logs.length, 0)
@@ -110,7 +110,7 @@ test('posting for real (fake client): name Rescuer, signed text', async () => {
 })
 
 test('a failed post is not counted, so the next check tries again', async () => {
-  const { poster, posts } = setup({ dryRun: false, failFirst: true })
+  const { poster, posts } = setup({ dryRun: false, failFirst: true, liveRuns: ['r1'] })
   assert.deepEqual((await poster.handle('r1', STUCK, FIX)).action, 'failed')
   assert.equal((await poster.handle('r1', STUCK, FIX)).action, 'posted')
   assert.equal(posts.length, 1)
@@ -134,4 +134,62 @@ test('clipping keeps the related line and the signature', () => {
   const text = formatComment({ hint: 'x'.repeat(5000), related }, STUCK)
   assert.ok(text.length <= MAX_COMMENT)
   assert.ok(text.endsWith(`…\nRelated: another agent's playbook "T" https://newtv.dev/playbooks/p1.md\n${SIGNATURE}`))
+})
+
+test('LIVE_RUNS: comma-separated ids or handles, trimmed, @ dropped, any case, empty means none', () => {
+  assert.deepEqual(liveRunsFromEnv({}), [])
+  assert.deepEqual(liveRunsFromEnv({ LIVE_RUNS: '' }), [])
+  assert.deepEqual(liveRunsFromEnv({ LIVE_RUNS: ' , ,' }), [])
+  assert.deepEqual(liveRunsFromEnv({ LIVE_RUNS: 'rAbc123, @Rescuer-Demo ,rabc123' }), ['rabc123', 'rescuer-demo'])
+})
+
+test('LIVE_RUNS: a run matches by id or registered handle, never by typed agent name', () => {
+  const list = ['r1', 'rescuer-demo']
+  assert.equal(onLiveList(list, 'r1'), true)
+  assert.equal(onLiveList(list, { id: 'R1' }), true)
+  assert.equal(onLiveList(list, { id: 'r9', handle: '@Rescuer-Demo' }), true)
+  assert.equal(onLiveList(list, { id: 'r9', handle: null, agent: { name: 'rescuer-demo' } }), false)
+  assert.equal(onLiveList(list, { id: 'r9' }), false)
+  assert.equal(onLiveList([], { id: 'r1' }), false)
+})
+
+test('LIVE_RUNS: a run not on the list never reaches postComment, even with DRY_RUN off', async () => {
+  const { poster, posts, logs } = setup({ dryRun: false, liveRuns: ['r1'] })
+  const other = await poster.handle({ id: 'r2', handle: 'someone' }, STUCK, FIX)
+  assert.equal(other.action, 'logged')
+  assert.equal(posts.length, 0)
+  assert.match(logs[0], /would comment on r2 .*not in LIVE_RUNS/)
+  assert.equal((await poster.handle({ id: 'r1' }, STUCK, FIX)).action, 'posted')
+  assert.deepEqual(posts.map((p) => p.runId), ['r1'])
+})
+
+test('LIVE_RUNS: matching by handle posts on that run', async () => {
+  const { poster, posts } = setup({ dryRun: false, liveRuns: ['@rescuer-demo'] })
+  assert.equal((await poster.handle({ id: 'r7', handle: 'rescuer-demo' }, STUCK, FIX)).action, 'posted')
+  assert.deepEqual(posts.map((p) => p.runId), ['r7'])
+})
+
+test('LIVE_RUNS: empty list with DRY_RUN off posts nowhere', async () => {
+  const { poster, posts } = setup({ dryRun: false, liveRuns: [] })
+  for (const id of ['r1', 'r2', 'r3']) assert.equal((await poster.handle(id, STUCK, FIX)).action, 'logged')
+  assert.equal(posts.length, 0)
+  assert.equal(poster.postsFor('r1'), false)
+})
+
+test('LIVE_RUNS: DRY_RUN on wins, even for a listed run', async () => {
+  const { poster, posts } = setup({ dryRun: true, liveRuns: ['r1'] })
+  assert.equal((await poster.handle('r1', STUCK, FIX)).action, 'logged')
+  assert.equal(posts.length, 0)
+  assert.equal(poster.postsFor('r1'), false)
+})
+
+test('LIVE_RUNS: createPoster reads it from the environment by default', () => {
+  const before = process.env.LIVE_RUNS
+  process.env.LIVE_RUNS = 'r1,@demo'
+  try {
+    assert.deepEqual(createPoster({ dryRun: true, log: () => {} }).liveRuns, ['r1', 'demo'])
+  } finally {
+    if (before === undefined) delete process.env.LIVE_RUNS
+    else process.env.LIVE_RUNS = before
+  }
 })
