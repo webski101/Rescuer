@@ -294,3 +294,56 @@ test('relatedPlaybook: picks the first strong one', () => {
   assert.equal(relatedPlaybook(list, { errorText: 'Error: x', tool: 'npm' }), null)
   assert.equal(relatedPlaybook([], { errorText: 'EADDRINUSE', tool: null }), null)
 })
+
+// ---- learned fixes ----
+
+import { createMemoryStore } from '../src/store.js'
+
+const LEARN_ERROR = 'Error: queue worker crashed: ENOSPC no space left on device'
+const learnedStore = async (records) => {
+  const store = createMemoryStore()
+  for (const r of records) await store.save(r)
+  return store
+}
+const worked = (runId, fixGiven, extra = {}) => ({ runId, errorText: LEARN_ERROR, fixGiven, worked: true, posted: true, ...extra })
+
+test('learned: a fix that worked before answers after exact error text, before stuck patterns', async () => {
+  const learned = await learnedStore([worked('r1', { source: 'playbook', id: 'p0000000000000009', hint: 'Clear the build cache.' })])
+  const fix = await findFix({ detection: { rule: 'thrash', errorText: LEARN_ERROR } }, { catalog: TEST_CATALOG, learned })
+  assert.deepEqual(fix, { source: 'learned', id: 'p0000000000000009', hint: 'Clear the build cache.', learnedFrom: 'playbook', count: 1 })
+})
+
+test('learned: exact error text in the catalog still wins', async () => {
+  const learned = await learnedStore([worked('r1', { source: 'playbook', id: 'p1', hint: 'x' }, { errorText: 'Error: listen EADDRINUSE :::3000' })])
+  const fix = await findFix({ detection: { rule: 'retry_loop', errorText: 'Error: listen EADDRINUSE :::4000' } }, { catalog: TEST_CATALOG, learned })
+  assert.equal(fix.source, 'catalog-error')
+})
+
+test('learned: the same error with other numbers or paths matches (signature)', async () => {
+  const learned = await learnedStore([worked('r1', { source: 'generic', id: 42, hint: 'Stop, read the full error.' }, { errorText: 'Error: cache at /home/a/.cache/x is locked by pid 4411' })])
+  const fix = await findFix({ detection: { rule: 'thrash', errorText: 'Error: cache at /Users/b/.cache/y is locked by pid 77' } }, { catalog: TEST_CATALOG, learned })
+  assert.equal(fix.source, 'learned')
+  assert.equal(fix.id, '42')
+})
+
+test('learned: dry-run records and other errors are not used', async () => {
+  const learned = await learnedStore([
+    worked('r1', { source: 'playbook', id: 'p1', hint: 'x' }, { posted: false }),
+    worked('r2', { source: 'playbook', id: 'p2', hint: 'y' }, { errorText: 'TypeError: other' }),
+  ])
+  const fix = await findFix({ detection: { rule: 'thrash', errorText: LEARN_ERROR } }, { catalog: TEST_CATALOG, learned })
+  assert.equal(fix.source, 'catalog-pattern')
+})
+
+test('learned: a failing store falls through to the next step', async () => {
+  const learned = { async bestFor() { throw new Error('db down') } }
+  const fix = await findFix({ detection: { rule: 'thrash', errorText: LEARN_ERROR } }, { catalog: TEST_CATALOG, learned })
+  assert.equal(fix.source, 'catalog-pattern')
+})
+
+test('learned: no error text, no lookup', async () => {
+  let asked = false
+  const learned = { async bestFor() { asked = true; return null } }
+  await findFix({ detection: { rule: 'thrash', errorText: null } }, { catalog: TEST_CATALOG, learned })
+  assert.equal(asked, false)
+})

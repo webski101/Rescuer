@@ -1,5 +1,7 @@
 // Finds one helpful fix for a stuck run (see SPEC.md "Fixes and posting").
-// Lookup order: exact error text → stuck pattern → playbook search → /v1/stuck → generic nudge.
+// Lookup order: exact error text → learned fix → stuck pattern → playbook search → /v1/stuck → generic nudge.
+
+import { errorSignature } from './detector.js'
 
 export const RULES = Object.freeze(['retry_loop', 'test_loop', 'thrash', 'silent_after_failure', 'reading_no_action', 'done_with_failures'])
 
@@ -102,6 +104,20 @@ export function toolFrom(command) {
 
 const lastCommand = (steps) => [...(steps ?? [])].reverse().find((s) => typeof s?.input?.command === 'string')?.input.command ?? null
 
+// Step 2: a fix that worked before for the same error signature (see store.js). `learned` is a store.
+async function fromLearned(learned, errorText) {
+  const signature = errorSignature(errorText)
+  if (!learned || !signature) return null
+  try {
+    const best = await learned.bestFor(signature)
+    if (!best) return null
+    const { source, id, hint } = best.fixGiven
+    return { source: 'learned', id, hint, learnedFrom: source, count: best.count }
+  } catch {
+    return null // a database problem must not stop the other steps
+  }
+}
+
 // Runners nearly every playbook mentions: not evidence that a playbook fits this error.
 const GENERAL_TOOLS = new Set(['node', 'npm', 'npx', 'pnpm', 'yarn', 'bun', 'deno', 'python', 'python3', 'pip', 'pip3',
   'git', 'bash', 'sh', 'zsh', 'cat', 'ls', 'cd', 'echo', 'curl', 'make'])
@@ -177,13 +193,18 @@ export function genericNudge(catalog = CATALOG) {
     : { source: 'generic', id: 'unknown', hint: DEFAULT_NUDGE, unknown: true }
 }
 
-// Returns { source, id, hint, area?, unknown?, related? }. related (stuck patterns only): { id, title, url }. source: 'catalog-error' | 'catalog-pattern' | 'playbook' | 'stuck' | 'generic'.
-export async function findFix({ detection, steps, goal } = {}, { catalog = CATALOG, client } = {}) {
+// Returns { source, id, hint, area?, unknown?, related?, learnedFrom?, count? }.
+// source: 'catalog-error' | 'learned' | 'catalog-pattern' | 'playbook' | 'stuck' | 'generic'.
+// related (stuck patterns only): { id, title, url }. `learned` is a store from store.js.
+export async function findFix({ detection, steps, goal } = {}, { catalog = CATALOG, client, learned } = {}) {
   const errorText = detection?.errorText ?? null
   const rule = detection?.rule ?? null
 
   const byError = matchByError(catalog, { errorText, rule })
   if (byError) return { source: 'catalog-error', id: byError.id, area: byError.area, hint: byError.hint }
+
+  const learnedFix = await fromLearned(learned, errorText)
+  if (learnedFix) return learnedFix
 
   const tool = toolFrom(lastCommand(steps))
   const byRule = matchByRule(catalog, { rule })

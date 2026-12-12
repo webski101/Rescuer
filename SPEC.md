@@ -218,6 +218,7 @@ and a second fallback. Every entry has a one-line fake error in `test/fixes.test
 trying in order, first answer wins:
 1. `catalog-error`: the first entry whose `match.error` matches `detection.errorText`
    (and whose `match.rule` equals `detection.rule`, if it has one).
+1b. `learned`: the fix that worked most often before for the same error signature (see "Learning").
 2. `catalog-pattern`: the first entry with only `match.rule`, equal to `detection.rule`.
 3. `playbook`: `GET /v1/playbooks?q=<errorText, else goal>&kind=code`; the first playbook whose
    `score` isn't negative. The hint quotes its title, first pitfall (or summary) and its link.
@@ -248,3 +249,28 @@ count. On API errors, or with nothing strong, the pattern fix is sent alone. Err
   Text is capped at 1000 characters (the real limit is unknown).
 - A failed post doesn't count, so the next check tries again.
 - Comment POST auth is still untested; nothing has been posted to any run.
+
+## Learning
+
+### `src/learner.js`
+After a hint, `learner.track(runId, { errorText, fix, posted, stepCount })` starts watching the run;
+`check(runId)` / `checkAll()` fetch its trajectory and look for a `type: "test"` step with
+`ok: true` **after** the `stepCount` steps it had at hint time (the hook counts passed checks the
+same way). Then it saves `{ runId, errorText, fixGiven, worked: true, posted }` and stops watching.
+It also stops, saving nothing, when the run ends (`live: false` or `status` done/error/stopped) or
+60 minutes after the hint (`LEARNER_CONFIG.watchMs`). API or database errors keep it watching.
+A learned fix is saved under its original source, so counts add up per real fix.
+
+Caveat: a pass after a hint shows the fix may have helped, not that it did.
+
+### `src/store.js`
+Postgres when `DATABASE_URL` is set, in memory otherwise. Same methods on both:
+`save(record)`, `bestFor(signature)`, `list()`, `close()`. The table `learned_fixes` is created on
+start; one row per run, error signature and fix (`UNIQUE (run_id, signature, fix_source, fix_id)`).
+`bestFor` picks the fix with the most `worked AND posted` rows for the signature, latest first on
+ties. **Dry-run hints are saved with `posted: false` and never used for lookup**, since no agent saw them.
+The connection string is never logged.
+
+### Tests
+The store contract runs against memory always, and against Postgres when `TEST_DATABASE_URL` is set
+(never `DATABASE_URL`: the tests empty the table). It passed against a local Postgres 16.

@@ -48,7 +48,7 @@ export function errorSignature(output) {
 }
 
 // Order steps by index (live stream), then t (trajectory), then the order given.
-function ordered(steps) {
+export function orderSteps(steps) {
   return steps
     .map((step, pos) => ({ step, pos }))
     .sort((a, b) => {
@@ -136,7 +136,7 @@ function doneWithFailures(steps, status) {
 export function detectStuck(steps, { quietSeconds, status, config } = {}) {
   if (!Array.isArray(steps) || steps.length === 0) return { ...NOT_STUCK }
   const c = { ...CONFIG, ...config }
-  const s = ordered(steps.filter((x) => x && typeof x === 'object'))
+  const s = orderSteps(steps.filter((x) => x && typeof x === 'object'))
   return retryLoop(s, c.retryLoop)
     ?? testLoop(s, c.testLoop)
     ?? thrash(s, c.thrash)
