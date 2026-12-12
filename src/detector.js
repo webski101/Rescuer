@@ -10,13 +10,24 @@ export const CONFIG = Object.freeze({
 
 export const ERROR_LINE = /error|Error|ERR_|E[A-Z]{3,}|failed|FAIL/
 
+// Lines that start with an error name: Error:, TypeError:, AssertionError [ERR_X]:, FooException:,
+// npm ERR!, error: / error[E0308]: / error TS2304: (rustc, tsc), FAIL (jest).
+export const ERROR_NAME_LINE = /^(?:(?:[A-Za-z_$][\w$.]*)?(?:Error|Exception)(?:\s*\[[A-Z0-9_]+\])?:|npm ERR!|error(?:\[[A-Z]?\d+\])?(?:\s+[A-Z]+\d+)?:|FAIL\s)/
+
+// Passing-test lines (node:test ✔, TAP "ok"), which can mention "error" in a test name.
+const PASSING_LINE = /^(?:✔|ok\s)/
+
 const NOT_STUCK = Object.freeze({ stuck: false, rule: null, reason: null, errorText: null })
 
-// The first line of a failed step's output that looks like an error, trimmed; null if none.
+// The line of a failed step's output that best names the error, trimmed; null if none.
+// First choice: a line starting with an error name. Fallback: the first line matching
+// ERROR_LINE that isn't a passing test.
 export function errorLine(output) {
   if (typeof output !== 'string') return null
-  const line = output.split(/\r?\n/).find((l) => ERROR_LINE.test(l))
-  return line === undefined ? null : line.trim()
+  const lines = output.split(/\r?\n/).map((l) => l.trim())
+  return lines.find((l) => ERROR_NAME_LINE.test(l))
+    ?? lines.find((l) => !PASSING_LINE.test(l) && ERROR_LINE.test(l))
+    ?? null
 }
 
 // The error line with timestamps, paths, hex and numbers replaced, so the same error always

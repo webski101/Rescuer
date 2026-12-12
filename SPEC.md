@@ -113,10 +113,15 @@ Optional: `quietSeconds` from the live list.
 **Output:** `{ stuck, rule, reason, errorText }`. When nothing fires:
 `{ stuck: false, rule: null, reason: null, errorText: null }`.
 
-**Error signature.** From a failed step's `output`, take the first line matching
-`/error|Error|ERR_|E[A-Z]{3,}|failed|FAIL/` (that line, trimmed, is `errorText`). Then replace
-timestamps, paths, hex and numbers with placeholders and collapse spaces, so the same error always
-gives the same signature. No matching line means no signature.
+**Error signature.** From a failed step's `output`, pick the error line (trimmed; it is `errorText`):
+1. First choice: the first line that starts with an error name: `Error:`, `TypeError:`,
+   `AssertionError [ERR_ASSERTION]:`, `SomethingException:`, `npm ERR!`, `error:` /
+   `error[E0308]:` / `error TS2304:` (rustc, tsc), or `FAIL ` (jest).
+2. Fallback: the first line matching `/error|Error|ERR_|E[A-Z]{3,}|failed|FAIL/`, skipping
+   passing-test lines (starting with `✔` or `ok `).
+
+Then replace timestamps, paths, hex and numbers with placeholders and collapse spaces, so the same
+error always gives the same signature. No error line means no signature.
 
 **Rules**, checked in this order; the first that fires wins:
 1. `retry_loop`: the last 3 `command`/`test` steps all have `ok: false` and share one error signature.
@@ -131,10 +136,10 @@ gives the same signature. No matching line means no signature.
 They are named `test/fixtures/synthetic-*.json` and carry a top-level `_synthetic` description.
 `test/fixtures/trajectory.json` stays untouched as the healthy case.
 
-**Known limitations of the error-line pattern** (kept as specified for now):
-- Node's crash output prints `throw er; // Unhandled 'error' event` before the real error, so
-  every unhandled `'error'` event (EADDRINUSE, ECONNREFUSED, …) gets the same signature and
-  `errorText`. A test pins this.
-- Passing test names that contain "error" (e.g. `✔ keeps going after an error …`) match too, so
-  a test run's output can yield a passing line as its error.
+**Notes**
+- Why error names come first: Node's crash output prints `throw er; // Unhandled 'error' event`
+  above the real `Error: listen EADDRINUSE …` line, and passing test names can mention "error".
+  With the original pattern alone, every unhandled crash shared one signature.
+- The fallback can still pick a vague line (e.g. `Build failed with 2 errors`) when the output
+  names no error.
 - Live-stream `note` steps carry `index` and `title` but no `tool`.

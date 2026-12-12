@@ -67,9 +67,32 @@ test('errorSignature: different errors differ, no error line gives null', () => 
   assert.equal(errorSignature('PONG'), null)
 })
 
-test('known limitation: Node crash output matches the "Unhandled \'error\' event" line first', () => {
+test('errorLine: Node crash output gives the real error, not the "Unhandled \'error\' event" line', () => {
   const output = retryLoop.steps.at(-1).output
-  assert.equal(errorLine(output), "throw er; // Unhandled 'error' event")
+  assert.equal(errorLine(output), 'Error: listen EADDRINUSE: address already in use :::6379')
+})
+
+test('errorLine: prefers lines that start with an error name', () => {
+  const cases = [
+    ['retrying after an error\nTypeError: x is not a function', 'TypeError: x is not a function'],
+    ['  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:', 'AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:'],
+    ['build failed\nnpm ERR! code ELIFECYCLE', 'npm ERR! code ELIFECYCLE'],
+    ['Compiling app (failed)\nerror[E0308]: mismatched types', 'error[E0308]: mismatched types'],
+    ["src/a.ts(3,5): note\nerror TS2304: Cannot find name 'foo'.", "error TS2304: Cannot find name 'foo'."],
+    ['  ✔ handles an error\nFAIL src/sum.test.js', 'FAIL src/sum.test.js'],
+    ['Exception handling failed\njava.lang.NullPointerException: boom', 'java.lang.NullPointerException: boom'],
+  ]
+  for (const [output, expected] of cases) assert.equal(errorLine(output), expected, output)
+})
+
+test('errorLine: falls back to the pattern, skipping passing-test lines', () => {
+  assert.equal(errorLine('✔ keeps going after an error (0.7ms)\nok 3 - error codes\nBuild failed with 2 errors'), 'Build failed with 2 errors')
+  assert.equal(errorLine('✔ keeps going after an error (0.7ms)'), null)
+})
+
+test('errorLine: the real passing test output has no error line', () => {
+  assert.equal(errorLine(healthy.steps[12].output), null)
+  assert.equal(errorLine(healthy.steps[13].output), null)
 })
 
 // ---- healthy runs ----
@@ -97,7 +120,7 @@ test('retry_loop: three command failures with one signature', () => {
   const res = detectStuck(retryLoop.steps)
   assert.equal(res.stuck, true)
   assert.equal(res.rule, 'retry_loop')
-  assert.equal(res.errorText, "throw er; // Unhandled 'error' event")
+  assert.equal(res.errorText, 'Error: listen EADDRINUSE: address already in use :::6379')
   assert.match(res.reason, /3/)
 })
 
@@ -178,7 +201,7 @@ test('silent_after_failure: latest step failed and quiet for over 300 s', () => 
   assert.equal(res.stuck, true)
   assert.equal(res.rule, 'silent_after_failure')
   assert.match(res.reason, /301/)
-  assert.equal(res.errorText, "throw er; // Unhandled 'error' event")
+  assert.equal(res.errorText, 'Error: listen EADDRINUSE: address already in use :::6379')
 })
 
 test('silent_after_failure: needs quietSeconds over the threshold', () => {
