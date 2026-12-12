@@ -27,6 +27,12 @@ export function formatComment(fix, detection) {
   return `${clipped}${related}\n${SIGNATURE}`
 }
 
+// A comment Rescuer wrote: its registered handle, or the name Rescuer with the signature.
+export function isRescuerComment(c) {
+  return /^@?rescuer$/i.test(String(c?.handle ?? ''))
+    || (/^rescuer$/i.test(String(c?.name ?? '')) && String(c?.text ?? '').trim().endsWith(SIGNATURE))
+}
+
 const norm = (v) => String(v ?? '').trim().replace(/^@/, '').toLowerCase()
 
 // LIVE_RUNS: comma-separated run ids or agent handles. Trimmed, a leading @ dropped, any case.
@@ -41,9 +47,11 @@ export function onLiveList(liveRuns, run) {
 }
 
 export function createPoster({ client, dryRun = dryRunFromEnv(), liveRuns = liveRunsFromEnv(), cooldownMs = COOLDOWN_MS, now = () => Date.now(), log = console.log } = {}) {
-  if (!dryRun && typeof client?.postComment !== 'function') throw new Error('Posting for real needs a client with postComment')
+  if (!dryRun && (typeof client?.postComment !== 'function' || typeof client?.runComments !== 'function')) {
+    throw new Error('Posting for real needs a client with postComment and runComments')
+  }
   liveRuns = [...new Set(liveRuns.map(norm).filter(Boolean))]
-  const runs = new Map() // runId → { inEpisode, commented, lastPostAt }
+  const runs = new Map() // runId → { inEpisode, episodeAt, commented, lastPostAt }
   const postsFor = (run) => !dryRun && onLiveList(liveRuns, run)
 
   return {
@@ -55,7 +63,7 @@ export function createPoster({ client, dryRun = dryRunFromEnv(), liveRuns = live
     // action: 'none' (not stuck), 'skipped', 'logged' (dry run), 'posted' or 'failed'.
     async handle(run, detection, fix) {
       const runId = typeof run === 'string' ? run : run?.id
-      const s = runs.get(runId) ?? { inEpisode: false, commented: false, lastPostAt: null }
+      const s = runs.get(runId) ?? { inEpisode: false, episodeAt: null, commented: false, lastPostAt: null }
       runs.set(runId, s)
 
       if (!detection?.stuck) {
@@ -65,6 +73,7 @@ export function createPoster({ client, dryRun = dryRunFromEnv(), liveRuns = live
       }
       if (!s.inEpisode) {
         s.inEpisode = true
+        s.episodeAt = now()
         s.commented = false
       }
       if (s.commented) return { action: 'skipped', reason: 'already commented in this episode' }
@@ -76,6 +85,25 @@ export function createPoster({ client, dryRun = dryRunFromEnv(), liveRuns = live
         const why = dryRun ? '' : ' (not in LIVE_RUNS)'
         log(`[DRY_RUN] would comment on ${runId} as ${AUTHOR}${why}:\n${text}`)
       } else {
+        // Duplicate guard: another running copy of Rescuer (e.g. during a redeploy) may already have
+        // commented. A Rescuer comment counts if it's from this episode or within the cooldown (that
+        // copy may have seen the episode begin first). One with no readable date counts too.
+        let comments
+        try {
+          comments = await client.runComments(runId)
+        } catch (error) {
+          return { action: 'failed', reason: `comment check: ${error.message}`, text }
+        }
+        const earlier = (Array.isArray(comments) ? comments : []).find((c) => {
+          if (!isRescuerComment(c)) return false
+          const at = Date.parse(c.at)
+          return Number.isNaN(at) || at >= s.episodeAt || at > now() - cooldownMs
+        })
+        if (earlier) {
+          s.commented = true
+          s.lastPostAt = Number.isNaN(Date.parse(earlier.at)) ? now() : Date.parse(earlier.at)
+          return { action: 'skipped', reason: 'a Rescuer comment is already on this run for this episode' }
+        }
         try {
           await client.postComment(runId, { name: AUTHOR, text })
         } catch (error) {

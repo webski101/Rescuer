@@ -245,6 +245,11 @@ count. On API errors, or with nothing strong, the pattern fix is sent alone. Err
   run's id or `handle` is on the list; every other run is logged as
   `[DRY_RUN] would comment on <run> as Rescuer (not in LIVE_RUNS): …`. Empty means no run. The
   typed `agent.name` never counts, since anyone can type any name.
+- **Duplicate guard.** Before a real post, it reads the run's comments. A Rescuer comment (handle
+  `rescuer`, or name Rescuer with the signature) from this episode or within the cooldown counts as
+  already posted, so two running copies (Render overlaps old and new instances for a couple of
+  minutes after a deploy) post once between them. If the comment check fails, nothing is posted
+  and the next check retries.
 - **One comment per stuck episode.** An episode starts when a run turns stuck and ends when a check
   says it isn't.
 - **15-minute cooldown per run**, across episodes. A comment skipped for cooldown is still sent

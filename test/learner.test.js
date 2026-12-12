@@ -142,7 +142,7 @@ test('end to end: a fix that worked is used next time for the same error', async
   const store = createMemoryStore()
   const { client, state } = liveRun(recovering, 15)
   const posted = []
-  const poster = createPoster({ client: { async postComment(id, body) { posted.push({ id, ...body }) } }, dryRun: false, liveRuns: ['r1'], now: () => 0, log: () => {} })
+  const poster = createPoster({ client: { async postComment(id, body) { posted.push({ id, ...body }) }, async runComments() { return [] } }, dryRun: false, liveRuns: ['r1'], now: () => 0, log: () => {} })
   const learner = createLearner({ client, store, now: () => 0 })
   // A catalog with only the stuck pattern, so the first fix comes from the pattern.
   const catalog = [{ id: 36, area: 'retry_loop', match: { rule: 'retry_loop' }, hint: 'Stop retrying. Read the full error and change one thing before the next run.' }]

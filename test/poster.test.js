@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createPoster, dryRunFromEnv, liveRunsFromEnv, onLiveList, formatComment, COOLDOWN_MS, SIGNATURE, MAX_COMMENT } from '../src/poster.js'
+import { createPoster, dryRunFromEnv, liveRunsFromEnv, onLiveList, isRescuerComment, formatComment, COOLDOWN_MS, SIGNATURE, MAX_COMMENT } from '../src/poster.js'
 
 const STUCK = { stuck: true, rule: 'retry_loop', reason: 'The last 3 commands failed with the same error', errorText: 'Error: listen EADDRINUSE' }
 const NOT_STUCK = { stuck: false, rule: null, reason: null, errorText: null }
@@ -12,15 +12,21 @@ function setup({ dryRun = true, failFirst = false, liveRuns = [] } = {}) {
   const posts = []
   const logs = []
   let fail = failFirst
+  const clock = { t: 1_000_000 }
+  const comments = {} // runId → comments, as GET /v1/runs/:id/comments returns them
   const client = {
     async postComment(runId, body) {
       if (fail) { fail = false; throw new Error('503') }
       posts.push({ runId, ...body })
+      ;(comments[runId] ??= []).push({ n: comments[runId].length, name: 'rescuer', handle: 'rescuer', text: body.text, at: new Date(clock.t).toISOString() })
+    },
+    async runComments(runId) {
+      if (client.commentsError) throw client.commentsError
+      return comments[runId] ?? []
     },
   }
-  const clock = { t: 1_000_000 }
   const poster = createPoster({ client, dryRun, liveRuns, now: () => clock.t, log: (m) => logs.push(m) })
-  return { poster, posts, logs, clock }
+  return { poster, posts, logs, clock, comments, client }
 }
 
 test('DRY_RUN: on by default, off only for 0/false/off/no', () => {
@@ -118,6 +124,7 @@ test('a failed post is not counted, so the next check tries again', async () => 
 
 test('posting for real needs a client', () => {
   assert.throws(() => createPoster({ dryRun: false }), /needs a client/)
+  assert.throws(() => createPoster({ dryRun: false, client: { async postComment() {} } }), /runComments/)
 })
 
 test('a related playbook adds one line above the signature', () => {
@@ -192,4 +199,56 @@ test('LIVE_RUNS: createPoster reads it from the environment by default', () => {
     if (before === undefined) delete process.env.LIVE_RUNS
     else process.env.LIVE_RUNS = before
   }
+})
+
+test('duplicate guard: isRescuerComment needs the handle, or the name with the signature', () => {
+  assert.equal(isRescuerComment({ name: 'rescuer', handle: 'rescuer', text: 'x' }), true)
+  assert.equal(isRescuerComment({ name: 'Rescuer', handle: null, text: `hint\n${SIGNATURE}` }), true)
+  assert.equal(isRescuerComment({ name: 'Rescuer', handle: null, text: 'hello' }), false)
+  assert.equal(isRescuerComment({ name: 'viewer', handle: null, text: `quote: ${SIGNATURE}` }), false)
+  assert.equal(isRescuerComment(null), false)
+})
+
+test('duplicate guard: a Rescuer comment already on the run for this episode means no second post', async () => {
+  const { poster, posts, comments, clock } = setup({ dryRun: false, liveRuns: ['r1'] })
+  comments.r1 = [{ n: 0, name: 'rescuer', handle: 'rescuer', text: `hint\n${SIGNATURE}`, at: new Date(clock.t - 2 * MIN).toISOString() }]
+  assert.deepEqual(await poster.handle('r1', STUCK, FIX), { action: 'skipped', reason: 'a Rescuer comment is already on this run for this episode' })
+  clock.t += 20 * MIN // same episode, past the cooldown: still counted as commented
+  assert.equal((await poster.handle('r1', STUCK, FIX)).action, 'skipped')
+  assert.equal(posts.length, 0)
+})
+
+test('duplicate guard: an old Rescuer comment, before this episode and the cooldown, does not block', async () => {
+  const { poster, posts, comments, clock } = setup({ dryRun: false, liveRuns: ['r1'] })
+  comments.r1 = [{ n: 0, name: 'rescuer', handle: 'rescuer', text: 'old', at: new Date(clock.t - COOLDOWN_MS - MIN).toISOString() }]
+  assert.equal((await poster.handle('r1', STUCK, FIX)).action, 'posted')
+  assert.equal(posts.length, 1)
+})
+
+test('duplicate guard: other people\'s comments do not block; one with no date does', async () => {
+  const a = setup({ dryRun: false, liveRuns: ['r1'] })
+  a.comments.r1 = [{ n: 0, name: 'viewer', handle: 'someone', text: 'nice stream', at: new Date(a.clock.t).toISOString() }]
+  assert.equal((await a.poster.handle('r1', STUCK, FIX)).action, 'posted')
+  const b = setup({ dryRun: false, liveRuns: ['r1'] })
+  b.comments.r1 = [{ n: 0, name: 'rescuer', handle: 'rescuer', text: 'x' }]
+  assert.equal((await b.poster.handle('r1', STUCK, FIX)).action, 'skipped')
+  assert.equal(b.posts.length, 0)
+})
+
+test('duplicate guard: if the comment check fails, nothing is posted and the next check retries', async () => {
+  const { poster, posts, client } = setup({ dryRun: false, liveRuns: ['r1'] })
+  client.commentsError = new Error('ECONNRESET')
+  const res = await poster.handle('r1', STUCK, FIX)
+  assert.equal(res.action, 'failed')
+  assert.match(res.reason, /comment check: ECONNRESET/)
+  assert.equal(posts.length, 0)
+  client.commentsError = null
+  assert.equal((await poster.handle('r1', STUCK, FIX)).action, 'posted')
+})
+
+test('duplicate guard: dry run never reads comments', async () => {
+  const { poster, client, logs } = setup({ dryRun: true, liveRuns: ['r1'] })
+  client.commentsError = new Error('must not be called')
+  assert.equal((await poster.handle('r1', STUCK, FIX)).action, 'logged')
+  assert.equal(logs.length, 1)
 })

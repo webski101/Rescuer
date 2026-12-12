@@ -21,6 +21,7 @@ function fakeNewTv() {
     liveError: null,
     runs: {}, // id → { run, shown, error }
     posted: [],
+    comments: {}, // id → comments on that run
     trajectoryCalls: [],
     async liveList() { if (f.liveError) throw f.liveError; return f.live },
     async getTrajectory(id) {
@@ -32,7 +33,8 @@ function fakeNewTv() {
     },
     async searchPlaybooks() { return { playbooks: [], total: 0 } },
     async stuckLookup() { return { problems: [] } },
-    async postComment(id, body) { f.posted.push({ id, ...body }) },
+    async postComment(id, body) { f.posted.push({ id, ...body }); (f.comments[id] ??= []).push({ name: 'rescuer', handle: 'rescuer', text: body.text, at: new Date().toISOString() }) },
+    async runComments(id) { return f.comments[id] ?? [] },
   }
   return f
 }
@@ -290,4 +292,21 @@ test('startupLines: says whether the token is set, never its value, and lists LI
     ['Rescuer listening on 0.0.0.0:1 (LIVE_RUNS empty: posting nowhere)', 'LIVE_RUNS: (none)'])
   const live = createPoster({ client: fakeNewTv(), dryRun: false, liveRuns: ['r1'], log: () => {} })
   assert.equal(startupLines({ port: 1, poster: live, env: {} })[0], 'Rescuer listening on 0.0.0.0:1 (LIVE on LIVE_RUNS only)')
+})
+
+test('duplicate guard: two running copies (e.g. during a redeploy) post one comment between them', async () => {
+  const client = fakeNewTv()
+  client.live = [item('live-one', ['rescuer'])]
+  client.runs = { 'live-one': { run: recovering, shown: 15 } }
+  const copy = () => {
+    const poster = createPoster({ client, dryRun: false, liveRuns: ['live-one'], log: () => {} })
+    return createApp({ client, store: createMemoryStore(), poster, learner: createLearner({ client, store: createMemoryStore() }), log: () => {} })
+  }
+  const [a, b] = [copy(), copy()]
+  await a.tick()
+  await b.tick()
+  await a.tick()
+  await b.tick()
+  assert.equal(client.posted.length, 1)
+  assert.deepEqual([a.state.hints.posted, b.state.hints.posted], [1, 0])
 })
