@@ -284,6 +284,9 @@ The connection string is never logged.
 ### Tests
 The store contract runs against memory always, and against Postgres when `TEST_DATABASE_URL` is set
 (never `DATABASE_URL`: the tests empty the table). It passed against a local Postgres 16.
+`test/e2e-postgres.test.js` (same switch) runs the whole loop on Postgres through `connectStore`: a stuck
+run on LIVE_RUNS gets one comment, recovers, is saved as worked, survives a restart (`bestFor` returns the
+fix, stats count it) and shows under "Fixes Rescuer has learned" on `GET /`.
 
 ## Server
 

@@ -105,9 +105,13 @@ Opt out by removing the tag.
 
 ```
 npm ci
-npm test                 # 196 tests, no network
+npm test                 # 201 tests, no network (Postgres ones skip)
 node src/server.js       # dashboard on http://localhost:10000, dry run
 ```
+
+With a throwaway Postgres, `TEST_DATABASE_URL=postgres://… npm test` runs all 207, including an end-to-end
+test: a stuck run gets a real (fake-network) comment, recovers, the fix is saved, Rescuer restarts, and the
+learned fix is read back and shown on the dashboard. It wipes the table, so never point it at `DATABASE_URL`.
 
 | Variable | Meaning |
 |---|---|
