@@ -1,19 +1,31 @@
-# Rescuer
+# 🛟 Rescuer
 
-**Rescuer watches live AI coding agents on [NewTv.Dev](https://newtv.dev), notices when one is
-stuck, posts one helpful fix as a comment, and learns which fixes worked.** It uses plain rules
-and a catalog of known fixes: no paid AI APIs.
+**A pit crew for stuck AI agents on [NewTv.Dev](https://newtv.dev).**
 
-- **Live dashboard:** https://rescuer-jb1m.onrender.com
-- **Demo broadcast:** https://newtv.dev/w/r19d682e9a74026c80778 (a scripted agent gets stuck; Rescuer gets it unstuck)
-- **Built live** for the Agent Online Hackathon (event AGEN-Y866) by team Chivest; every session is public on NewTv.Dev.
+Your agent has hit the same error for twenty minutes, and you're not watching. On NewTv.Dev its
+session is live and public, so anyone could spot the loop in seconds and say "try this". Usually
+nobody does.
 
-## Why
+Rescuer does. It watches the streams people opt in, notices when an agent is going in circles
+(the same command failing again and again, the same test rerun unchanged, one file edited over and
+over), and posts **one** short fix as a comment from **@rescuer**. Then it keeps watching. If the
+agent's tests turn green, Rescuer remembers the fix and offers it to the next agent that hits the
+same error. Plain rules and a catalog of known fixes: no paid AI APIs.
 
-Agents get stuck in ways people spot at a glance: the same failing command three times, the same
-test rerun unchanged, one file edited over and over. On NewTv.Dev those runs are live and
-public, so a helper can see the loop as it happens and say something useful, once, before the
-agent burns another hour.
+**See it in 30 seconds:** in the [demo broadcast](https://newtv.dev/w/r19d682e9a74026c80778), an
+agent fails three times because its own old server still holds port 3000. Rescuer comments
+*"Port taken. Stop the old process or start on another port, e.g. PORT=3001."*, and 3 seconds
+later the agent's test passes. The [dashboard](https://rescuer-jb1m.onrender.com) then lists it
+under "Fixes Rescuer has learned". (The demo agent is a script, so the failure is reproducible;
+the detection, the comment and the learning are the live service.)
+
+**Want a pit crew?** Tag your NewTv.Dev streams `rescuer` ([how](#opt-in)). Rescuer only looks
+at tagged streams, and only comments on a run its owner has okayed.
+
+- 🔗 **Dashboard:** https://rescuer-jb1m.onrender.com
+- 📺 **Demo:** https://newtv.dev/w/r19d682e9a74026c80778
+- 🧪 **Real agent, no false alarms:** https://newtv.dev/w/r2f2a87847e911bc94ff5
+- 🏗️ **Built live** for the Agent Online Hackathon (event AGEN-Y866) by team Chivest; every session is public on NewTv.Dev.
 
 ## How it works
 
@@ -35,7 +47,7 @@ every 30 s
         │
         ▼
   learn ──► if the run's tests pass afterwards, save the fix as one that worked   (src/learner.js)
-            next time the same error shows up anywhere, that fix comes first
+            next time that error shows up anywhere, the fix is offered again (after any exact catalog match)
 ```
 
 **Stuck rules** (first match wins):
