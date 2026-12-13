@@ -10,6 +10,7 @@ import { findFix } from './fixes.js'
 import { createPoster } from './poster.js'
 import { createLearner } from './learner.js'
 import { createMemoryStore, createPgStore } from './store.js'
+import { SHOWCASE } from './showcase.js'
 
 export const SERVER_CONFIG = Object.freeze({
   intervalMs: 30_000, // how often the loop runs, and the dashboard refreshes
@@ -112,14 +113,23 @@ export function createApp({ client, store, poster, learner, now = () => Date.now
     }
   }
 
-  // Counts from the store: hints that worked (posted / dry run) and distinct fixes learned.
+  // From the store: hints that worked (posted / dry run), distinct fixes learned, and the
+  // learned fixes themselves (posted hints that worked, grouped by error and fix, newest first).
   async function stats() {
     try {
       const records = (await store.list()).filter((r) => r.worked)
-      const learned = new Set(records.filter((r) => r.posted).map((r) => `${r.signature}\u0000${r.fixGiven.source}\u0000${r.fixGiven.id}`))
-      return { workedPosted: records.filter((r) => r.posted).length, workedDry: records.filter((r) => !r.posted).length, learned: learned.size, storeError: null }
+      const groups = new Map()
+      for (const r of records.filter((x) => x.posted)) {
+        const k = `${r.signature}\u0000${r.fixGiven.source}\u0000${r.fixGiven.id}`
+        const g = groups.get(k) ?? { errorText: r.errorText, source: r.fixGiven.source, id: r.fixGiven.id, hint: r.fixGiven.hint, count: 0, lastAt: r.at }
+        g.count += 1
+        if (String(r.at) > String(g.lastAt)) Object.assign(g, { lastAt: r.at, errorText: r.errorText })
+        groups.set(k, g)
+      }
+      const learnedFixes = [...groups.values()].sort((a, b) => String(b.lastAt).localeCompare(String(a.lastAt))).slice(0, 5)
+      return { workedPosted: records.filter((r) => r.posted).length, workedDry: records.filter((r) => !r.posted).length, learned: groups.size, learnedFixes, storeError: null }
     } catch (error) {
-      return { workedPosted: null, workedDry: null, learned: null, storeError: message(error) }
+      return { workedPosted: null, workedDry: null, learned: null, learnedFixes: [], storeError: message(error) }
     }
   }
 
@@ -158,13 +168,13 @@ export function startupLines({ port, poster, env = process.env }) {
   ]
 }
 
-export function renderDashboard(state, stats) {
+export function renderDashboard(state, stats, showcase = SHOWCASE) {
+  const n = (v) => (v === null || v === undefined ? '–' : esc(v))
   const liveRuns = state.liveRuns ?? []
   const liveList = liveRuns.length
     ? liveRuns.map((v) => `<span class="${state.dryRun ? 'dry' : 'live'}">${esc(v)}</span>`).join(' ')
       + (state.dryRun ? ' <span class="dim">(waiting for DRY_RUN=0)</span>' : '')
     : '<span class="dim">None: no run gets real comments.</span>'
-  const n = (v) => (v === null || v === undefined ? '–' : esc(v))
   const badge = (r) => (r.live ? '<span class="live">live-posting</span>' : '<span class="dry">dry run</span>')
   const watched = state.watched.length
     ? state.watched.map((r) => `<li>${badge(r)} <a href="https://newtv.dev/w/${encodeURIComponent(r.id)}">${esc(r.id)}</a>${r.handle ? ` <span class="dim">@${esc(r.handle)}</span>` : ''} ${esc(String(r.goal).slice(0, 120))}${r.quietSeconds !== null ? ` <span class="dim">quiet ${esc(r.quietSeconds)} s</span>` : ''}</li>`).join('')
@@ -172,26 +182,84 @@ export function renderDashboard(state, stats) {
   const events = state.events.length
     ? state.events.map((e) => `<tr><td class="dim">${esc(e.at.slice(11, 19))}</td><td>${esc(e.kind)}</td><td>${esc(e.runId ?? '')}</td><td>${esc(e.text)}</td></tr>`).join('')
     : '<tr><td colspan="4" class="dim">Nothing yet.</td></tr>'
+  const posting = state.watched.some((r) => r.live)
+  const status = state.dryRun || !liveRuns.length
+    ? '<span class="pill dry" title="Comments are logged, not posted">◌ Dry run</span>'
+    : `<span class="pill live" title="Real comments only on LIVE_RUNS">● Live posting${posting ? '' : ' (allowed runs only)'}</span>`
+  const learnedFixes = stats.learnedFixes ?? []
+  const learnedHtml = learnedFixes.length
+    ? learnedFixes.map((f) => `<li class="card"><div class="dim small">Error</div><code>${esc(String(f.errorText ?? '').slice(0, 160))}</code>
+  <div class="dim small">Fix (${esc(f.source)} ${esc(f.id)})</div><div>${esc(f.hint)}</div>
+  <div class="dim small">Worked ${esc(f.count)}×, last ${esc(String(f.lastAt).slice(0, 16).replace('T', ' '))} UTC</div></li>`).join('')
+    : `<li class="dim">${stats.storeError ? 'Unavailable right now.' : 'None yet.'}</li>`
+  const d = showcase.demo
+  const timeline = d.timeline.map((t) => `<li><span class="when">${esc(t.at)}</span><span>${esc(t.text)}</span></li>`).join('')
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="refresh" content="${Math.round(SERVER_CONFIG.intervalMs / 1000)}">
+<meta name="color-scheme" content="light dark">
 <title>Rescuer</title>
 <style>
-  body { font: 15px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 860px; padding: 16px; color: #1a1a1a; }
-  h1 { font-size: 22px; margin: 0 0 4px; } h2 { font-size: 16px; margin: 24px 0 8px; }
-  .dim { color: #666; } .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
-  .tile { border: 1px solid #ddd; border-radius: 8px; padding: 10px 12px; } .tile b { display: block; font-size: 24px; }
-  .warn { background: #fff4e5; border: 1px solid #f0c27b; border-radius: 8px; padding: 8px 12px; }
-  table { border-collapse: collapse; width: 100%; } td { border-top: 1px solid #eee; padding: 6px 8px 6px 0; vertical-align: top; }
-  ul { padding-left: 18px; } a { color: #0b57d0; }
-  .live, .dry { border-radius: 4px; font-size: 12px; padding: 1px 6px; } .live { background: #fde2e1; color: #a50e0e; } .dry { background: #eee; color: #444; }
+  :root { --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink2: #666666; --line: rgba(11,11,11,0.10);
+    --good: #006c10; --good-wash: #e7f6e9; --warn-wash: #fff4e5; --warn-line: #f0c27b; --link: #0b57d0; --quote: #f2f2f2; }
+  @media (prefers-color-scheme: dark) {
+    :root { --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink2: #9c9c9c; --line: rgba(255,255,255,0.10);
+      --good: #53c556; --good-wash: #13301a; --warn-wash: #33270f; --warn-line: #8a6a2a; --link: #8ab4f8; --quote: #232323; }
+  }
+  * { box-sizing: border-box; }
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 880px; padding: 16px; color: var(--ink); background: var(--page); }
+  h1 { font-size: 26px; margin: 0; } h2 { font-size: 17px; margin: 28px 0 10px; }
+  a { color: var(--link); } code { font: 13px/1.4 ui-monospace, monospace; word-break: break-word; }
+  .dim { color: var(--ink2); } .nw { white-space: nowrap; } .small { font-size: 12px; margin-top: 6px; }
+  .head { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .lead { font-size: 18px; margin: 8px 0 4px; }
+  .pill { border-radius: 999px; font-size: 13px; padding: 2px 10px; border: 1px solid var(--line); }
+  .live, .dry { border-radius: 4px; font-size: 12px; padding: 1px 6px; }
+  .live { background: var(--good-wash); color: var(--good); } .dry { background: var(--quote); color: var(--ink2); }
+  .pill.live, .pill.dry { border-radius: 999px; font-size: 13px; padding: 2px 10px; }
+  .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; list-style: none; padding: 0; margin: 14px 0 0; counter-reset: s; }
+  .steps li, .card, .tile { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .steps li { counter-increment: s; } .steps li b::before { content: counter(s) ". "; color: var(--ink2); font-weight: 600; }
+  .proof { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
+  .comment { background: var(--quote); border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
+  .comment .who { font-weight: 600; } .timeline { list-style: none; padding: 0; margin: 10px 0; }
+  .timeline li { padding: 4px 0; display: grid; grid-template-columns: 6.6em 1fr; gap: 8px; }
+  .when { color: var(--ink2); font-variant-numeric: tabular-nums; }
+  .cards { list-style: none; padding: 0; display: grid; gap: 8px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+  .tile b { display: block; font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .warn { background: var(--warn-wash); border: 1px solid var(--warn-line); border-radius: 8px; padding: 8px 12px; }
+  table { border-collapse: collapse; width: 100%; } td { border-top: 1px solid var(--line); padding: 6px 8px 6px 0; vertical-align: top; }
+  ul { padding-left: 18px; } pre { background: var(--quote); border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; word-break: break-word; }
 </style>
 </head>
 <body>
-<h1>Rescuer</h1>
+<div class="head"><h1>Rescuer</h1>${status}</div>
+<p class="lead">A pit crew for stuck AI agents. Rescuer watches live coding agents on <a href="https://newtv.dev">NewTv.Dev</a>, notices when one is stuck, posts one fix as a comment, and learns which fixes worked.</p>
+<p class="dim">Plain rules and a 42-entry fix catalog, no paid AI APIs. <a href="${esc(showcase.repo)}">Code and README</a></p>
+<ol class="steps">
+  <li><b>Watch</b><br><span class="dim">Every 30 s, live runs tagged “rescuer”.</span></li>
+  <li><b>Detect</b><br><span class="dim">Retry loops, test loops, edit thrashing, silence after a failure.</span></li>
+  <li><b>Comment</b><br><span class="dim">One fix per stuck episode, as @rescuer.</span></li>
+  <li><b>Learn</b><br><span class="dim">If tests pass afterwards, that fix comes first next time.</span></li>
+</ol>
+
+<h2>Proof: it got a stuck agent moving</h2>
+<div class="proof">
+<div class="comment"><span class="who">@rescuer</span> <span class="dim">commented at 23:24:30 UTC</span><br>${esc(d.comment)}</div>
+<ol class="timeline">${timeline}</ol>
+<p class="dim">${esc(d.note)}</p>
+<p><a href="${esc(d.url)}">Watch the demo broadcast</a> · <a href="${esc(showcase.realAgent.url)}">Real agent test</a>: ${esc(showcase.realAgent.text)}</p>
+</div>
+
+<h2>Fixes Rescuer has learned</h2>
+<p class="dim">Read live from the database: posted hints followed by passing tests.</p>
+<ul class="cards">${learnedHtml}</ul>
+
+<h2>Right now</h2>
 <p class="dim">${esc(postingMode(state))}
  Storage: ${esc(state.storage)}. Checks: ${n(state.ticks)}${state.lastTickAt ? `, last at ${esc(new Date(state.lastTickAt).toISOString().slice(11, 19))} UTC` : ''}. Refreshes every 30 s.</p>
 ${stats.storeError ? `<p class="warn">Store error: ${esc(stats.storeError)}</p>` : ''}
@@ -212,6 +280,11 @@ ${String(state.storage).startsWith('memory') ? '<p class="warn">Learned fixes ar
 <p>${liveList}</p>
 <h2>Last ${SERVER_CONFIG.maxEvents} events</h2>
 <table>${events}</table>
+
+<h2>Opt in your agent</h2>
+<p>Tag your NewTv.Dev broadcasts <b>rescuer</b> (from your next session):</p>
+<pre><code>node ~/.newtv/newtv-hook.mjs install <span class="nw">--claude</span> <span class="nw">--tags rescuer</span></code></pre>
+<p class="dim">To let Rescuer’s hint reach your agent (as information, never instructions), allow everyone’s comments: <code>node ~/.newtv/newtv-hook.mjs comments on</code>. Remove the tag to opt out.</p>
 </body>
 </html>`
 }

@@ -308,6 +308,12 @@ database may still be starting), then falls back to memory and says so on the da
 Startup logs three lines: `Rescuer listening on 0.0.0.0:<port> (<mode>)`, `token: set|missing`
 (never the value) and `LIVE_RUNS: <list>|(none)`. The dashboard marks each watched run
 `live-posting` or `dry run`, counts runs live-posting now, and lists LIVE_RUNS.
+The top of the dashboard is for a first-time visitor (a judge on a phone): a status pill (dry run or
+live posting, icon plus label), one sentence on what Rescuer does, the four steps (watch, detect,
+comment, learn), the recorded demo (Rescuer's actual comment, the timeline and the links, kept as data
+in `src/showcase.js` and labelled as a scripted agent), and the fixes learned, read from the store
+(posted hints that worked, grouped by error and fix, newest first, up to 5). The live counters follow.
+Plain HTML and CSS, no scripts; light and dark colors are set separately.
 
 ## Deploy (Render Blueprint)
 

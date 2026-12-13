@@ -93,7 +93,7 @@ test('tick: the learner records a pass after the hint', async () => {
   await app.tick()
   assert.equal(app.state.events[0].kind, 'worked')
   assert.match(app.state.events[0].text, /\(dry run\)$/)
-  assert.deepEqual(await app.stats(), { workedPosted: 0, workedDry: 1, learned: 0, storeError: null })
+  assert.deepEqual(await app.stats(), { workedPosted: 0, workedDry: 1, learned: 0, learnedFixes: [], storeError: null })
   assert.equal((await store.list())[0].posted, false)
 })
 
@@ -133,7 +133,7 @@ test('errors: a failing learner or store is logged, not thrown', async () => {
   const app2 = createApp({ client, store: badStore, poster, learner: badLearner, log: () => {} })
   await app2.tick()
   assert.equal(app2.state.events[0].text, 'learner: boom')
-  assert.deepEqual(await app2.stats(), { workedPosted: null, workedDry: null, learned: null, storeError: 'ECONNREFUSED' })
+  assert.deepEqual(await app2.stats(), { workedPosted: null, workedDry: null, learned: null, learnedFixes: [], storeError: 'ECONNREFUSED' })
   // a store that fails during lookup still lets the hint through
   client.live = [item('stuck', ['rescuer'])]
   client.runs = { stuck: { run: recovering, shown: 15 } }
@@ -309,4 +309,55 @@ test('duplicate guard: two running copies (e.g. during a redeploy) post one comm
   await b.tick()
   assert.equal(client.posted.length, 1)
   assert.deepEqual([a.state.hints.posted, b.state.hints.posted], [1, 0])
+})
+
+test('stats: learned fixes are posted hints that worked, grouped by error and fix, newest first', async () => {
+  const store = createMemoryStore()
+  const fix13 = { source: 'catalog-error', id: 13, hint: 'Port taken. Use PORT=3001.' }
+  await store.save({ runId: 'a', errorText: 'Error: listen EADDRINUSE :::3000', fixGiven: fix13, worked: true, posted: true, at: '2026-12-12T23:25:00.000Z' })
+  await store.save({ runId: 'b', errorText: 'Error: listen EADDRINUSE :::4000', fixGiven: fix13, worked: true, posted: true, at: '2026-12-12T23:40:00.000Z' })
+  await store.save({ runId: 'c', errorText: 'TypeError: x is undefined', fixGiven: { source: 'catalog-pattern', id: 36, hint: 'Stop retrying.' }, worked: true, posted: true, at: '2026-12-12T22:00:00.000Z' })
+  await store.save({ runId: 'd', errorText: 'SyntaxError: nope', fixGiven: { source: 'catalog-error', id: 2, hint: 'dry' }, worked: true, posted: false, at: '2026-12-12T23:59:00.000Z' })
+  const { app } = setup({ store })
+  const s = await app.stats()
+  assert.equal(s.learned, 2)
+  assert.deepEqual(s.learnedFixes.map((f) => [f.source, f.id, f.count, f.lastAt]), [
+    ['catalog-error', '13', 2, '2026-12-12T23:40:00.000Z'],
+    ['catalog-pattern', '36', 1, '2026-12-12T22:00:00.000Z'],
+  ])
+  assert.equal(s.learnedFixes[0].errorText, 'Error: listen EADDRINUSE :::4000', 'the newest example of the error')
+})
+
+test('dashboard: the top tells the story: status, how it works, the demo comment and both links', async () => {
+  const { app } = setup()
+  const html = renderDashboard(app.state, await app.stats())
+  assert.match(html, /<span class="pill dry"[^>]*>◌ Dry run<\/span>/)
+  assert.match(html, /A pit crew for stuck AI agents\./)
+  for (const step of ['Watch', 'Detect', 'Comment', 'Learn']) assert.match(html, new RegExp(`<li><b>${step}</b>`))
+  assert.match(html, /<span class="who">@rescuer<\/span>/)
+  assert.match(html, /Port taken\. Stop the old process or start on another port, e\.g\. PORT=3001\. — Rescuer/)
+  assert.match(html, /&#39;listen EADDRINUSE/, 'the recorded comment is escaped like any text')
+  assert.match(html, /<a href="https:\/\/newtv\.dev\/w\/r19d682e9a74026c80778">Watch the demo broadcast<\/a>/)
+  assert.match(html, /<a href="https:\/\/newtv\.dev\/w\/r2f2a87847e911bc94ff5">Real agent test<\/a>/)
+  assert.match(html, /The demo agent is scripted/)
+  assert.match(html, /<li class="dim">None yet\.<\/li>/)
+  assert.ok(html.indexOf('Proof: it got a stuck agent moving') < html.indexOf('Right now'), 'the story comes before the counters')
+})
+
+test('dashboard: live posting shows in the status pill', () => {
+  const state = { dryRun: false, liveRuns: ['r1'], storage: 'postgres', ticks: 1, lastTickAt: null, watched: [{ id: 'r1', handle: null, goal: '', quietSeconds: null, live: true }], hints: { dry: 0, posted: 0, failed: 0 }, events: [] }
+  assert.match(renderDashboard(state, { learnedFixes: [] }), /<span class="pill live"[^>]*>● Live posting<\/span>/)
+  assert.match(renderDashboard({ ...state, watched: [] }, { learnedFixes: [] }), /● Live posting \(allowed runs only\)/)
+})
+
+test('dashboard: learned fixes are shown from the store, escaped', () => {
+  const state = { dryRun: true, liveRuns: [], storage: 'postgres', ticks: 0, lastTickAt: null, watched: [], hints: { dry: 0, posted: 0, failed: 0 }, events: [] }
+  const learnedFixes = [{ errorText: 'Error: <script>alert(1)</script>', source: 'catalog-error', id: '13', hint: 'Use PORT=3001 & retry', count: 2, lastAt: '2026-12-12T23:40:00.000Z' }]
+  const html = renderDashboard(state, { learned: 1, learnedFixes, storeError: null })
+  assert.ok(!html.includes('<script>alert(1)</script>'))
+  assert.match(html, /<code>Error: &lt;script&gt;alert\(1\)&lt;\/script&gt;<\/code>/)
+  assert.match(html, /Fix \(catalog-error 13\)/)
+  assert.match(html, /Use PORT=3001 &amp; retry/)
+  assert.match(html, /Worked 2×, last 2026-12-12 23:40 UTC/)
+  assert.match(renderDashboard(state, { learnedFixes: [], storeError: 'ECONNREFUSED' }), /<li class="dim">Unavailable right now\.<\/li>/)
 })
